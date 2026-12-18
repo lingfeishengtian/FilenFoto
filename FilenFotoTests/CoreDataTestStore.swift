@@ -17,7 +17,8 @@ struct CoreDataTestStore {
     /// Drain pending parent saves before detaching the store and removing its files.
     func close() throws {
         let context = manager.mainContext
-        let parent = manager.newChildContext().parent!
+        let child = manager.newChildContext()
+        let parent = child.performAndWait { child.parent! }
         parent.performAndWait { parent.reset() }
         context.reset()
         let coordinator = context.persistentStoreCoordinator!
