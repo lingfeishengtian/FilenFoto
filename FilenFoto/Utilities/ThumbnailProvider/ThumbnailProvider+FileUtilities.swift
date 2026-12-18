@@ -12,12 +12,16 @@ import UIKit
 extension ThumbnailProvider {
     /// Assumes fotoAsset already has a UUID
     nonisolated func destinationUrl(for fotoAsset: ReadOnlyNSManagedObject<FotoAsset>) -> URL {
-        let thumbnailIndex = fotoAsset.thumbnailIndex
+        destinationUrl(for: fotoAsset.uuid!)
+    }
+
+    nonisolated func destinationUrl(for uuid: UUID) -> URL {
+        let thumbnailIndex = ThumbnailIndex(uuid)
         let directory = thumbnailIndex.directory(rootDirectory: FileManager.photoThumbnailDirectory)
 
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 
-        return directory.appending(path: fotoAsset.uuid!.uuidString)
+        return directory.appending(path: uuid.uuidString)
     }
 
 //    func storeThumbnail(_ data: Data, for fotoAsset: FotoAsset) throws {

@@ -15,11 +15,11 @@ actor PlacemarkProvider: PhotoActionProviderDelegate {
     private init() {}
     static let shared = PlacemarkProvider()
     
-    func initiateProtocol(for workingSetAsset: WorkingSetFotoAsset, with fotoAsset: FotoAsset, supportingPHAsset: PHAsset) async throws -> ProviderCompletion? {
+    func initiateProtocol(for workingSetAsset: WorkingSetFotoAsset, supportingPHAsset: PHAsset) async throws -> ProviderCompletion? {
         if let location = supportingPHAsset.location, let reverseGeocodingRequest = MKReverseGeocodingRequest(location: location) {
             let mapItems = try await reverseGeocodingRequest.mapItems
             if let mapItem = mapItems.first {
-                try await withTemporaryManagedObjectContext(typedID(fotoAsset)) { fotoAsset, objectContext in
+                try await withTemporaryManagedObjectContext(workingSetAsset.assetID) { fotoAsset, objectContext in
                     if let existingPlacemark = fotoAsset.placemark {
                         objectContext.delete(existingPlacemark)
                     }
@@ -34,11 +34,11 @@ actor PlacemarkProvider: PhotoActionProviderDelegate {
         return nil
     }
     
-    func incrementlyMigrate(_ workingSetAsset: WorkingSetFotoAsset, with fotoAsset: FotoAsset, supportingPHAsset: PHAsset, from currentVersion: Int16) async throws -> ProviderCompletion? {
+    func incrementlyMigrate(_ workingSetAsset: WorkingSetFotoAsset, supportingPHAsset: PHAsset, from currentVersion: Int16) async throws -> ProviderCompletion? {
         nil
     }
     
-    func retryFailedActions(for workingSetAsset: WorkingSetFotoAsset, with fotoAsset: FotoAsset, supportingPHAsset: PHAsset) async throws -> ProviderCompletion? {
-        try await initiateProtocol(for: workingSetAsset, with: fotoAsset, supportingPHAsset: supportingPHAsset)
+    func retryFailedActions(for workingSetAsset: WorkingSetFotoAsset, supportingPHAsset: PHAsset) async throws -> ProviderCompletion? {
+        try await initiateProtocol(for: workingSetAsset, supportingPHAsset: supportingPHAsset)
     }
 }

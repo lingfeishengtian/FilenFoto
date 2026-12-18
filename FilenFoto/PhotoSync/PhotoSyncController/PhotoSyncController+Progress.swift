@@ -19,6 +19,6 @@ extension PhotoSyncController {
     }
     
     func completeWorkingSetAssetRetrieval() {
-        progress.completedUnitCount += WORKING_SET_ASSET_RETRIEVAL_UNITS
+        advanceProgress(by: WORKING_SET_ASSET_RETRIEVAL_UNITS)
     }
 }

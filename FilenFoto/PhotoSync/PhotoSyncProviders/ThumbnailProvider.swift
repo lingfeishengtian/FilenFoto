@@ -18,35 +18,31 @@ actor ThumbnailProvider: PhotoActionProviderDelegate {
 
     static let audioThumbnail = UIImage()  // TODO: Load the default audio image from assets (maybe later generate thumbnail from soundwave???)
 
-    func initiateProtocol(for workingSetAsset: WorkingSetFotoAsset, with fotoAsset: FotoAsset, supportingPHAsset: PHAsset) async throws -> ProviderCompletion? {
-        guard let readOnlyFotoAsset = typedID(fotoAsset).getReadOnlyObject() else {
-            return nil
+    func initiateProtocol(for workingSetAsset: WorkingSetFotoAsset, supportingPHAsset: PHAsset) async throws -> ProviderCompletion? {
+        let (uuid, mediaType, size) = try await withTemporaryManagedObjectContext(workingSetAsset.assetID) { asset in
+            guard let uuid = asset.uuid else { throw FilenFotoError.coreDataContext }
+            let size = self.compressedPixelSize(pixelHeight: asset.pixelHeight, pixelWidth: asset.pixelWidth)
+            return (uuid, asset.mediaType, size)
         }
-        
-        let image = try await imageResource(for: workingSetAsset, mediaType: fotoAsset.mediaType)
-        try image.exportToRawThumbnail(
-            at: destinationUrl(for: readOnlyFotoAsset),
-            targetSize: compressedPixelSize(
-                pixelHeight: fotoAsset.pixelHeight,
-                pixelWidth: fotoAsset.pixelWidth
-            )
-        )
+
+        let image = try await imageResource(for: workingSetAsset, mediaType: mediaType)
+        try image.exportToRawThumbnail(at: destinationUrl(for: uuid), targetSize: size)
 
         return nil
     }
     
-    func incrementlyMigrate(_ workingSetAsset: WorkingSetFotoAsset, with fotoAsset: FotoAsset, supportingPHAsset: PHAsset, from currentVersion: Int16) async throws
+    func incrementlyMigrate(_ workingSetAsset: WorkingSetFotoAsset, supportingPHAsset: PHAsset, from currentVersion: Int16) async throws
         -> ProviderCompletion?
     {
         switch currentVersion {
         case 1:
-            return try await initiateProtocol(for: workingSetAsset, with: fotoAsset, supportingPHAsset: supportingPHAsset)
+            return try await initiateProtocol(for: workingSetAsset, supportingPHAsset: supportingPHAsset)
         default:
             return nil
         }
     }
 
-    func retryFailedActions(for workingSetAsset: WorkingSetFotoAsset, with fotoAsset: FotoAsset, supportingPHAsset: PHAsset) async throws -> ProviderCompletion? {
-        try await initiateProtocol(for: workingSetAsset, with: fotoAsset, supportingPHAsset: supportingPHAsset)
+    func retryFailedActions(for workingSetAsset: WorkingSetFotoAsset, supportingPHAsset: PHAsset) async throws -> ProviderCompletion? {
+        try await initiateProtocol(for: workingSetAsset, supportingPHAsset: supportingPHAsset)
     }
 }
