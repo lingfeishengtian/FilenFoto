@@ -44,7 +44,9 @@ actor FFCoreDataManager {
         }
         persistentContainer.viewContext.automaticallyMergesChangesFromParent = true
         
-        backgroundContext = persistentContainer.newBackgroundContext()
+        let writer = persistentContainer.newBackgroundContext()
+        writer.performAndWait { writer.automaticallyMergesChangesFromParent = true }
+        backgroundContext = writer
     }
     
     nonisolated func findFotoAsset(for localUuid: String) -> FotoAsset? {
@@ -79,15 +81,17 @@ actor FFCoreDataManager {
 
     nonisolated func insert(
         localIdentifier: String,
-        afterMiss: () -> Void = {},
+        afterMiss: (() -> Void)? = nil,
         configure: (FotoAsset) -> Void
     ) -> FotoAsset {
-        if let existingFotoAsset = findFotoAsset(for: localIdentifier) {
-            return existingFotoAsset
+        // A test can inject a competing insertion before the atomic lookup and creation.
+        if let afterMiss, findFotoAsset(for: localIdentifier) == nil {
+            afterMiss()
         }
-        
-        afterMiss()
         return backgroundContext.performAndWait { [self] in
+            if let existing = findFotoAsset(for: localIdentifier) {
+                return existing
+            }
             let newFotoAsset = FotoAsset(context: backgroundContext)
             configure(newFotoAsset)
             
@@ -113,21 +117,35 @@ actor FFCoreDataManager {
         persistentContainer.managedObjectModel
     }
     
-    func saveContextIfNeeded() {
-        backgroundContext.perform { [self] in
+    func saveBackgroundChanges() async throws {
+        try await backgroundContext.perform { [self] in
             if backgroundContext.hasChanges {
-                do {
-                    logger.info("Saving background context with \(self.backgroundContext.insertedObjects.count) inserted objects, \(self.backgroundContext.updatedObjects.count) updated objects, and \(self.backgroundContext.deletedObjects.count) deleted objects.")
-                    try backgroundContext.save()
-                } catch {
-                    // TODO: Handle error
-                    assert(false)
-                    logger.error("Error saving background context: \(error)")
-                }
+                try backgroundContext.save()
             }
         }
     }
-    
+
+    func saveContextIfNeeded() async {
+        do {
+            try await saveBackgroundChanges()
+        } catch {
+            logger.error("Error saving background context: \(error)")
+        }
+    }
+
+    /// Read an existing object's values on its owning queue. Return only IDs or snapshots.
+    nonisolated func backgroundRead<T: NSManagedObject, R>(
+        _ id: FFObjectID<T>, _ body: (T) throws -> R
+    ) rethrows -> R {
+        try backgroundContext.performAndWait {
+            try body(backgroundContext.object(with: id.raw) as! T)
+        }
+    }
+
+    nonisolated func newStoreContext() -> NSManagedObjectContext {
+        persistentContainer.newBackgroundContext()
+    }
+
     nonisolated func newChildContext() -> NSManagedObjectContext {
         let childContext = NSManagedObjectContext(concurrencyType: .privateQueueConcurrencyType)
         childContext.parent = backgroundContext
@@ -136,12 +154,10 @@ actor FFCoreDataManager {
     }
     
     nonisolated func readOnly<T: NSManagedObject>(from objectId: FFObjectID<T>) -> ReadOnlyNSManagedObject<T>? {
-        let object = backgroundContext.object(with: objectId.raw) as? T
-        
-        guard let object else {
-            return nil
+        backgroundContext.performAndWait {
+            guard let object = try? backgroundContext.existingObject(with: objectId.raw) as? T,
+                  !object.isDeleted else { return nil }
+            return .init(object, manager: self)
         }
-        
-        return .init(object, manager: self)
     }
 }

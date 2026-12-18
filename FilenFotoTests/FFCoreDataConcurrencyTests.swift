@@ -123,17 +123,16 @@ struct FFCoreDataConcurrencyTests {
         defer { try? store.close() }
         let manager = store.manager
         let id = insert(manager)
-        let parent = try parentContext(manager)
+        let gallery = manager.mainContext
         try await withTemporaryManagedObjectContext(id, manager: manager) { dbAsset in
             dbAsset.pixelWidth = 640
-            try await MainActor.run {
-                let displayed = try #require(manager.mainContext.fetch(FotoAsset.fetchRequest()).first)
+            try gallery.performAndWait {
+                let displayed = try #require(gallery.fetch(FotoAsset.fetchRequest()).first)
                 #expect(displayed.pixelWidth == 0)
                 #expect(displayed.pixelHeight == 0)
             }
             dbAsset.pixelHeight = 480
         }
-        await parent.perform {}
         manager.mainContext.reset()
         let updated = try #require(manager.mainContext.fetch(FotoAsset.fetchRequest()).first)
         #expect(updated.pixelWidth == 640)
@@ -145,14 +144,17 @@ struct FFCoreDataConcurrencyTests {
         defer { try? store.close() }
         let manager = store.manager
         let id = insert(manager)
-        let parent = try parentContext(manager)
-        try await withTemporaryManagedObjectContext(id, manager: manager) { first in
-            first.pixelWidth = 640
-            try await withTemporaryManagedObjectContext(id, manager: manager) { second in
-                second.pixelHeight = 480
-            }
+        // Keep the first edit pending while the second child commits its change.
+        let first = manager.newChildContext()
+        try await first.perform {
+            let dbAsset = try #require(first.existingObject(with: id.raw) as? FotoAsset)
+            dbAsset.pixelWidth = 640
         }
-        await parent.perform {}
+        try await withTemporaryManagedObjectContext(id, manager: manager) { second in
+            second.pixelHeight = 480
+        }
+        try await first.perform { try first.save() }
+        try await manager.saveBackgroundChanges()
         let saved = try #require(manager.mainContext.fetch(FotoAsset.fetchRequest()).first)
         #expect(saved.pixelWidth == 640)
         #expect(saved.pixelHeight == 480)
