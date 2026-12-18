@@ -94,6 +94,49 @@ struct GalleryThumbnailLoaderTests {
         #expect(binding.key == GalleryThumbnailKey(asset))
     }
 
+    @Test func unavailableRevisionClearsTheImageBeforeANewRead() async throws {
+        let store = try CoreDataTestStore()
+        defer { try? store.close() }
+        let asset = try makeAsset(in: store)
+        asset.thumbnailRevision = UUID()
+        let original = try #require(GalleryAssetSnapshot(asset))
+        let queue = OperationQueue()
+        let loader = GalleryThumbnailLoader(queue: queue) { _ in UIImage() }
+        let binding = GalleryThumbnailBinding()
+
+        await withCheckedContinuation { continuation in
+            binding.update(original, using: loader) { image in
+                if image != nil { continuation.resume() }
+            }
+        }
+        queue.waitUntilAllOperationsAreFinished()
+        queue.isSuspended = true
+        defer { queue.isSuspended = false }
+
+        asset.sourceRevision = UUID()
+        let unavailable = try #require(GalleryAssetSnapshot(asset))
+        #expect(unavailable.thumbnailRevision == .unavailable)
+        var cleared = false
+        binding.update(unavailable, using: loader) { image in
+            #expect(image == nil)
+            cleared = true
+        }
+        #expect(cleared)
+        #expect(queue.operationCount == 0)
+
+        asset.thumbnailSourceRevision = asset.sourceRevision
+        asset.thumbnailRevision = UUID()
+        let generated = try #require(GalleryAssetSnapshot(asset))
+        await withCheckedContinuation { continuation in
+            binding.update(generated, using: loader) { image in
+                if image != nil { continuation.resume() }
+            }
+            #expect(queue.operationCount == 1)
+            queue.isSuspended = false
+        }
+        #expect(binding.key == GalleryThumbnailKey(generated))
+    }
+
     @Test func reuseAndRevisionChangeRejectOlderResults() async throws {
         let store = try CoreDataTestStore()
         defer { try? store.close() }
