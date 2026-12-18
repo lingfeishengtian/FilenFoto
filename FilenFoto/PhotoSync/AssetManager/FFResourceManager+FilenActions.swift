@@ -50,14 +50,10 @@ extension FFResourceManager {
         }
     }
     
-    func filenDownload(resource: ReadOnlyNSManagedObject<RemoteResource>, toLocalFolder workingDirectory: URL, cancellable: Bool) async throws {
+    func filenDownload(resource: WorkingResource, toLocalFolder workingDirectory: URL, cancellable: Bool) async throws {
         let filenClient = try PhotoContext.shared.unwrappedFilenClient()
         
-        let destinationFilePath = resource.underlyingObject.fileURL(in: workingDirectory)
-        
-        guard let destinationFilePath else {
-            throw FilenFotoError.invalidFile
-        }
+        let destinationFilePath = resource.fileURL(in: workingDirectory)
         
         guard let filenUuid = resource.filenUuid else {
             throw FilenFotoError.remoteResourceNotFoundInFilen
@@ -70,7 +66,7 @@ extension FFResourceManager {
         }
     }
     
-    func cancelDownload(resource: ReadOnlyNSManagedObject<RemoteResource>) throws {
+    func cancelDownload(resource: WorkingResource) throws {
         let filenClient = try PhotoContext.shared.unwrappedFilenClient()
         
         if let filenUuid = resource.filenUuid {

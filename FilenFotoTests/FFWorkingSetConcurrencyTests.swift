@@ -81,7 +81,7 @@ private actor Transfers {
             cacheOut: { _, _ in false },
             insert: { _, url in await self.record(try Data(contentsOf: url)) },
             download: { resource, folder, _ in
-                let url = try #require(resource.underlyingObject.fileURL(in: folder))
+                let url = resource.fileURL(in: folder)
                 try await self.write(to: url)
             },
             cancel: { _ in }
@@ -227,8 +227,8 @@ struct FFWorkingSetConcurrencyTests {
         var replacement: WorkingSetFotoAsset?
         var oldIO = transfers.io
         // The last strong reference is gone, so a new caller can create another
-        // instance for this ID while the old one is cancelling its downloads.
-        oldIO.cancel = { _ in
+        // instance for this ID while the old one is cleaning up its files.
+        oldIO.willRetire = {
             let next = WorkingSetFotoAsset(asset: id, manager: store.manager,
                 directory: store.directory, io: transfers.io)
             replacement = next
