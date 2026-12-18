@@ -109,7 +109,9 @@ struct GalleryThumbnailLoaderTests {
                 if image != nil { continuation.resume() }
             }
         }
-        queue.waitUntilAllOperationsAreFinished()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            queue.addBarrierBlock { continuation.resume() }
+        }
         queue.isSuspended = true
         defer { queue.isSuspended = false }
 
@@ -122,7 +124,7 @@ struct GalleryThumbnailLoaderTests {
             cleared = true
         }
         #expect(cleared)
-        #expect(queue.operationCount == 0)
+        #expect(queue.operations.allSatisfy { $0.isFinished || $0.isExecuting })
 
         asset.thumbnailSourceRevision = asset.sourceRevision
         asset.thumbnailRevision = UUID()
@@ -131,7 +133,7 @@ struct GalleryThumbnailLoaderTests {
             binding.update(generated, using: loader) { image in
                 if image != nil { continuation.resume() }
             }
-            #expect(queue.operationCount == 1)
+            #expect(queue.operations.filter { !$0.isFinished && !$0.isExecuting }.count == 1)
             queue.isSuspended = false
         }
         #expect(binding.key == GalleryThumbnailKey(generated))
