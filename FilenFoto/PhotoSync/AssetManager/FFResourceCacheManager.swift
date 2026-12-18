@@ -1,189 +1,150 @@
-//
-//  FFAssetManager.swift
-//  FilenFoto
-//
-//  Created by Hunter Han on 9/13/25.
-//
-
 import CoreData
 import Foundation
-import Photos.PHAssetResource
 import os.log
 
 actor FFResourceCacheManager {
     static let shared = FFResourceCacheManager()
 
-    // Temporary constant variable for now
     let photoCacheMaximumSize: UInt64
-    private let manager: FFCoreDataManager
-    var currentSizeOfCache: UInt64
-
-    let logger = Logger(subsystem: "com.hunterhan.FilenFoto", category: "AssetManager")
     let persistedPhotoCacheFolder: URL
+    private let manager: FFCoreDataManager
+    private let logger = Logger(subsystem: "com.hunterhan.FilenFoto", category: "AssetManager")
+    private(set) var currentSizeOfCache: UInt64
 
     init(manager: FFCoreDataManager = .shared, directory: URL = FileManager.photoCacheDirectory,
          capacity: UInt64 = 200 * 1024 * 1024) {
         self.manager = manager
-        self.persistedPhotoCacheFolder = directory
-        self.photoCacheMaximumSize = capacity
-        self.currentSizeOfCache = 0
+        persistedPhotoCacheFolder = directory
+        photoCacheMaximumSize = capacity
+        currentSizeOfCache = Self.storedSize(manager)
+    }
 
-        let cacheFetchRequest: NSFetchRequest<NSFetchRequestResult> = CachedResource.fetchRequest()
-
-        let sumExpression = NSExpression(
-            forFunction: "sum:",
-            arguments: [
-                NSExpression(forKeyPath: #keyPath(CachedResource.fileSize))
-            ])
-
-        let sumExpressionDescription = NSExpressionDescription()
-        sumExpressionDescription.name = "totalFileSize"
-        sumExpressionDescription.expression = sumExpression
-        sumExpressionDescription.expressionResultType = .integer64AttributeType
-
-        cacheFetchRequest.resultType = .dictionaryResultType
-        cacheFetchRequest.propertiesToFetch = [sumExpressionDescription]
-
-        do {
-            let objectContext = manager.newChildContext()
-            let fetchedQueryResult = try objectContext.fetch(cacheFetchRequest)
-
-            if let resultDict = fetchedQueryResult.first as? [String: Any],
-                let totalFileSize = resultDict["totalFileSize"] as? UInt64
-            {
-                self.currentSizeOfCache = totalFileSize
-            }
-        } catch {
-            logger.error("Failed to fetch cache size: \(error.localizedDescription)")
+    private static func storedSize(_ manager: FFCoreDataManager) -> UInt64 {
+        let context = manager.newStoreContext()
+        return context.performAndWait {
+            let request = CachedResource.fetchRequest()
+            request.fetchBatchSize = 256
+            return (try? context.fetch(request).reduce(UInt64(0)) {
+                $0 + UInt64(clamping: $1.fileSize)
+            }) ?? 0
         }
     }
 
-    /// I allow this to be CachedResource since the only caller will be CachedResource itself
-    fileprivate func delete(_ cachedResource: CachedResource) async {
-        guard let name = cachedResource.fileName else {
-            logger.error("Tried to delete cached asset file but the CachedAsset had no fileName")
-
-            return
-        }
-
-        let fileURL = persistedPhotoCacheFolder.appendingPathComponent(name.uuidString)
-
-        do {
-            try FileManager.default.removeItem(at: fileURL)
-            currentSizeOfCache -= UInt64(cachedResource.fileSize)
-        } catch {
-            logger.error("Failed to delete cached asset file at \(fileURL.path): \(error.localizedDescription)")
-        }
-    }
-
-    func ensureCacheSizeLimit() async {
-        if currentSizeOfCache <= photoCacheMaximumSize {
-            return
-        }
-
-        let objectContext = manager.newChildContext()
-        
-        objectContext.userInfo["resourceCache"] = self
-        let fetchRequest = CachedResource.fetchRequest()
-        fetchRequest.sortDescriptors = [NSSortDescriptor(key: #keyPath(CachedResource.lastAccessDate), ascending: true)]
-
-        // Delete until we're under the limit
-        let fetchedAssets: [CachedResource] = (try? objectContext.fetch(fetchRequest)) ?? []
-        for cachedAsset in fetchedAssets {
-            if currentSizeOfCache <= photoCacheMaximumSize {
-                break
-            }
-
-            objectContext.delete(cachedAsset)
-        }
-        
-        do {
-            try objectContext.save()
-            
-            await manager.saveContextIfNeeded()
-        } catch {
-            logger.error("Failed to save context: \(error.localizedDescription)")
-        }
-    }
-
-    /// This will move the file from the given URL into the cache and create a corresponding CachedResource object
-    func insert(remoteResourceId: FFObjectID<RemoteResource>, fileUrl: URL) async throws {
-        guard let fileSize = FileManager.default.sizeOfFile(at: fileUrl) else {
+    // No suspension between lookup, file I/O, metadata commit and accounting.
+    // Each transaction sees the last committed store state, including other contexts' saves.
+    func insert(remoteResourceId: FFObjectID<RemoteResource>, fileUrl: URL) throws {
+        guard let size = FileManager.default.sizeOfFile(at: fileUrl), size > 0 else {
             throw FilenFotoError.invalidFile
         }
-        
-        try await withTemporaryManagedObjectContext(remoteResourceId, manager: manager) { remoteResource, objectContext in
-            if let cachedResource = remoteResource.cachedResource {
-                cachedResource.lastAccessDate = .now
-                return
+        let bytes = UInt64(size)
+        guard bytes <= photoCacheMaximumSize else { return }
+
+        let context = manager.newStoreContext()
+        let directory = persistedPhotoCacheFolder
+        let capacity = photoCacheMaximumSize
+        var total = currentSizeOfCache
+        let removed = try context.performAndWait { () throws -> [URL] in
+            context.userInfo["cacheTransaction"] = true
+            guard let resource = try context.existingObject(with: remoteResourceId.raw) as? RemoteResource else {
+                throw FilenFotoError.coreDataContext
             }
-            
-            let cachedResource = CachedResource(context: objectContext)
-            cachedResource.remoteResource = remoteResource
-            cachedResource.fileName = UUID()
-            cachedResource.fileSize = fileSize
-            cachedResource.lastAccessDate = Date()
-            
-            let destinationUrl = persistedPhotoCacheFolder.appendingPathComponent(cachedResource.fileName!.uuidString)
-            
-            assert((FileManager.default.sizeOfFile(at: fileUrl) ?? 0) > 0)
-            
+            var victims: [URL] = []
+            func evict(_ entry: CachedResource) {
+                if let name = entry.fileName {
+                    victims.append(directory.appendingPathComponent(name.uuidString))
+                }
+                total -= min(total, UInt64(clamping: entry.fileSize))
+                context.delete(entry)
+            }
+
+            if let entry = resource.cachedResource {
+                if let name = entry.fileName,
+                   FileManager.default.sizeOfFile(at: directory.appendingPathComponent(name.uuidString)) == entry.fileSize {
+                    entry.lastAccessDate = .now
+                    try context.save()
+                    return []
+                }
+                evict(entry)
+            }
+            if total > capacity - bytes {
+                let request = CachedResource.fetchRequest()
+                request.sortDescriptors = [NSSortDescriptor(keyPath: \CachedResource.lastAccessDate, ascending: true)]
+                for entry in try context.fetch(request) {
+                    guard total > capacity - bytes else { break }
+                    evict(entry)
+                }
+            }
+
+            let name = UUID()
+            let destination = directory.appendingPathComponent(name.uuidString)
+            let entry = CachedResource(context: context)
+            entry.fileName = name
+            entry.fileSize = size
+            entry.lastAccessDate = .now
+            entry.remoteResource = resource
             do {
-                try FileManager.default.copyItem(at: fileUrl, to: destinationUrl)
-                currentSizeOfCache += UInt64(fileSize)
-                
-                await ensureCacheSizeLimit()
+                try FileManager.default.copyItem(at: fileUrl, to: destination)
+                try context.save()
             } catch {
-                objectContext.userInfo["resourceCache"] = self
-                objectContext.delete(cachedResource)
-                
+                try? FileManager.default.removeItem(at: destination)
                 throw error
             }
+            total += bytes
+            return victims
         }
+        currentSizeOfCache = total
+        for url in removed { removeFile(url) }
     }
-    
-    // TODO: Temp move all instances of getting the cache directory into an extension of the cache NSManagedObject
-    func cacheOut(from remoteResourceId: FFObjectID<RemoteResource>, to destinationURL: URL) async -> Bool {
+
+    func cacheOut(from remoteResourceId: FFObjectID<RemoteResource>, to destinationURL: URL) -> Bool {
+        let context = manager.newStoreContext()
+        let directory = persistedPhotoCacheFolder
         do {
-            return try await withTemporaryManagedObjectContext(remoteResourceId, manager: manager) { remoteResource, objectContext in
-                guard let cachedResource = remoteResource.cachedResource else {
-                    return false
+            let result = try context.performAndWait { () throws -> (hit: Bool, removed: UInt64, stale: URL?) in
+                context.userInfo["cacheTransaction"] = true
+                guard let resource = try context.existingObject(with: remoteResourceId.raw) as? RemoteResource,
+                      let entry = resource.cachedResource, let name = entry.fileName else {
+                    return (false, 0, nil)
                 }
-                
-                guard let fileName = cachedResource.fileName, cachedResource.remoteResource != nil else {
-                    return false
+                let source = directory.appendingPathComponent(name.uuidString)
+                guard FileManager.default.sizeOfFile(at: source) == entry.fileSize else {
+                    let bytes = UInt64(clamping: entry.fileSize)
+                    context.delete(entry)
+                    try context.save()
+                    return (false, bytes, source)
                 }
-                
-                cachedResource.lastAccessDate = .now
-                let cachedUrlLocation = persistedPhotoCacheFolder.appending(path: fileName.uuidString)
-                
+                // A destination conflict is a miss for this caller only.
+                try FileManager.default.copyItem(at: source, to: destinationURL)
+                entry.lastAccessDate = .now
                 do {
-                    try FileManager.default.copyItem(at: cachedUrlLocation, to: destinationURL)
-                    return true
+                    try context.save()
                 } catch {
-                    logger.warning("The cache file doesn't exist at \(cachedUrlLocation) or \(error), deleting the CacheResource")
+                    try? FileManager.default.removeItem(at: destinationURL)
+                    throw error
                 }
-                
-                objectContext.userInfo["resourceCache"] = self
-                objectContext.delete(cachedResource)
-                return false
+                return (true, 0, nil)
             }
+            currentSizeOfCache -= min(currentSizeOfCache, result.removed)
+            if let stale = result.stale { removeFile(stale) }
+            return result.hit
         } catch {
-            logger.error("Found context error: \(error)")
-            
+            logger.warning("Cache read failed: \(error)")
             return false
         }
     }
-}
 
-extension CachedResource {
-    override public func prepareForDeletion() {
-        super.prepareForDeletion()
-
-        // Direct eviction belongs to the cache that owns this context.
-        let cache = managedObjectContext?.userInfo["resourceCache"] as? FFResourceCacheManager ?? .shared
-        Task {
-            await cache.delete(self)
+    private func removeFile(_ url: URL) {
+        do {
+            try FileManager.default.removeItem(at: url)
+        } catch CocoaError.fileNoSuchFile {
+            return
+        } catch {
+            logger.error("Failed to remove cache file: \(error)")
         }
+    }
+
+    func handleCascade(_ name: UUID) {
+        removeFile(persistedPhotoCacheFolder.appendingPathComponent(name.uuidString))
+        currentSizeOfCache = Self.storedSize(manager)
     }
 }

@@ -45,17 +45,12 @@ private actor SyncProbe {
     private func finish() { finishes += 1 }
 
     func waitForWorkers(_ count: Int) async {
-        let timeout = Task { [arrivals] in
-            do {
-                try await Task.sleep(for: .seconds(5))
-                arrivals.continuation.finish()
-            } catch { }
-        }
-        defer { timeout.cancel() }
+        // Hosted simulators can delay background tasks for several seconds.
+        // The suite's time limit cancels this iterator if workers never arrive.
         var iterator = arrivals.stream.makeAsyncIterator()
         for _ in 0..<count {
             if await iterator.next() == nil {
-                Issue.record("Timed out waiting for \(count) sync jobs")
+                Issue.record("Stopped waiting after \(starts.count) of \(count) sync jobs arrived")
                 return
             }
         }
@@ -68,6 +63,7 @@ private actor SyncProbe {
     }
 }
 
+@Suite(.timeLimit(.minutes(3)))
 struct FFPhotoSyncControllerTests {
     @Test(arguments: [2, 8])
     func repeatedAppearancesWhileUploadIsSuspended(requests: Int) async throws {
@@ -92,7 +88,7 @@ struct FFPhotoSyncControllerTests {
         await probe.release()
         await first.value
         await (try second.get())?.value
-        #expect(await probe.peak <= 3)
+        #expect(await probe.peak == 3)
         #expect(await probe.starts.sorted() == Array(0..<6))
         #expect(await probe.finishes == 1)
     }
