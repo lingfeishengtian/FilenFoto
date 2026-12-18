@@ -45,8 +45,12 @@ impl Downloads {
             token: Arc::new(token.clone()),
             finished: false,
         };
-        self.tokens.lock().unwrap().entry(registration.uuid.clone())
-            .or_default().push(registration.token.clone());
+        self.tokens
+            .lock()
+            .unwrap()
+            .entry(registration.uuid.clone())
+            .or_default()
+            .push(registration.token.clone());
         let result = run(token).await;
         registration.finished = true;
         result?

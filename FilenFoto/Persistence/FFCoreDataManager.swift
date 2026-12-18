@@ -136,9 +136,11 @@ actor FFCoreDataManager {
     /// Read an existing object's values on its owning queue. Return only IDs or snapshots.
     nonisolated func backgroundRead<T: NSManagedObject, R>(
         _ id: FFObjectID<T>, _ body: (T) throws -> R
-    ) rethrows -> R {
+    ) throws -> R {
         try backgroundContext.performAndWait {
-            try body(backgroundContext.object(with: id.raw) as! T)
+            guard let object = try backgroundContext.existingObject(with: id.raw) as? T,
+                  !object.isDeleted else { throw FilenFotoError.coreDataContext }
+            return try body(object)
         }
     }
 

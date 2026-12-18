@@ -53,7 +53,7 @@ actor WorkingSetFotoAsset {
     private var downloads: [UUID: Transfer] = [:]
 
     nonisolated var placemarkName: String? {
-        manager.backgroundRead(assetID) { $0.placemark?.name }
+        try? manager.backgroundRead(assetID) { $0.placemark?.name }
     }
 
     init(asset: FFObjectID<FotoAsset>, manager: FFCoreDataManager = .shared,
@@ -70,7 +70,7 @@ actor WorkingSetFotoAsset {
     func retrieveResources(withSupportingPHAsset iosAsset: PHAsset? = nil) async throws {
         if let retrieval { return try await retrieval.value }
         guard let iosAsset else {
-            guard manager.backgroundRead(assetID, { $0.countOfRemoteResources > 0 }) else {
+            guard try manager.backgroundRead(assetID, { $0.countOfRemoteResources > 0 }) else {
                 throw FilenFotoError.missingResources
             }
             return
@@ -83,7 +83,7 @@ actor WorkingSetFotoAsset {
             defer { retrieval = nil }
             for transfer in pending { await transfer.value }
             let state = try await assetManager.fetchAssets(for: assetID, from: iosAsset, writeTo: workingSetRootFolder)
-            guard manager.backgroundRead(assetID, { $0.countOfRemoteResources > 0 }) else {
+            guard try manager.backgroundRead(assetID, { $0.countOfRemoteResources > 0 }) else {
                 throw FilenFotoError.missingResources
             }
             if state == .needsSync {
