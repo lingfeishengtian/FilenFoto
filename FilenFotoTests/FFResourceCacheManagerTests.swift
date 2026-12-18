@@ -16,7 +16,12 @@ struct FFResourceCacheManagerTests {
         folder = store.directory.appendingPathComponent("cache")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         cache = FFResourceCacheManager(manager: store.manager, directory: folder, capacity: 8)
+        // Core Data can also deliver prepareForDeletion on the parent during save.
+        let parentContext = store.manager.newChildContext().parent!
+        let owner = cache
+        parentContext.performAndWait { parentContext.userInfo["resourceCache"] = owner }
         let context = store.manager.mainContext
+        context.userInfo["resourceCache"] = owner
         let parent = FotoAsset(context: context)
         parent.uuid = UUID()
         parent.dateCreated = .now
@@ -29,6 +34,13 @@ struct FFResourceCacheManagerTests {
         }
         try context.save()
         ids = resources.map { typedID($0) }
+    }
+
+    private func tearDown() {
+        let parent = store.manager.newChildContext().parent!
+        parent.performAndWait { parent.userInfo.removeObject(forKey: "resourceCache") }
+        store.manager.mainContext.userInfo.removeObject(forKey: "resourceCache")
+        do { try store.close() } catch { Issue.record(error) }
     }
 
     private func insert(_ index: Int, bytes: Int) async throws {
@@ -60,7 +72,7 @@ struct FFResourceCacheManagerTests {
 
     @Test(arguments: [4, 5, 7, 9])
     func capacity(_ incoming: Int) async throws {
-        defer { try? store.close() }
+        defer { tearDown() }
         try await insert(0, bytes: 2)
         try await insert(1, bytes: 2)
         try await insert(2, bytes: incoming)
@@ -73,7 +85,7 @@ struct FFResourceCacheManagerTests {
     }
 
     @Test func recentReadProtectsEntry() async throws {
-        defer { try? store.close() }
+        defer { tearDown() }
         try await insert(0, bytes: 4)
         try await insert(1, bytes: 4)
         let hit = await cache.cacheOut(from: ids[0], to: store.directory.appendingPathComponent("read"))
@@ -83,7 +95,7 @@ struct FFResourceCacheManagerTests {
     }
 
     @Test func concurrentInsert() async throws {
-        defer { try? store.close() }
+        defer { tearDown() }
         let file = store.directory.appendingPathComponent("same")
         try Data([1, 1]).write(to: file)
         let id = ids[0]
@@ -94,7 +106,7 @@ struct FFResourceCacheManagerTests {
     }
 
     @Test func readDuringEviction() async throws {
-        defer { try? store.close() }
+        defer { tearDown() }
         try await insert(0, bytes: 8)
         let out = store.directory.appendingPathComponent("out")
         async let read = cache.cacheOut(from: ids[0], to: out)
@@ -109,7 +121,7 @@ struct FFResourceCacheManagerTests {
 
     @Test(arguments: [true, false])
     func copyFailure(missingSource: Bool) async throws {
-        defer { try? store.close() }
+        defer { tearDown() }
         try await insert(0, bytes: 4)
         let out = store.directory.appendingPathComponent("out")
         if missingSource {
@@ -125,7 +137,7 @@ struct FFResourceCacheManagerTests {
     }
 
     @Test func restart() async throws {
-        defer { try? store.close() }
+        defer { tearDown() }
         try await insert(0, bytes: 5)
         let parent = store.manager.newChildContext().parent!
         parent.performAndWait {}
