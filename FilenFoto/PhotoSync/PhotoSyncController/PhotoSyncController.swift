@@ -17,7 +17,20 @@ class PhotoSyncController: ObservableObject {
     var progress = Progress()
     private var cancellables = Set<AnyCancellable>()
 
-    private init() {
+    /// Resolve each asset lazily, keeping Photos and persistence outside the scheduler.
+    struct SyncBatch {
+        let count: Int
+        let job: (Int) -> () async -> Void
+        let finish: () async -> Void
+    }
+
+    private let authorizationStatus: PHAuthorizationStatus?
+    private let makeBatch: (PhotoSyncController) -> SyncBatch
+
+    init(authorizationStatus: PHAuthorizationStatus? = nil,
+         makeBatch: @escaping (PhotoSyncController) -> SyncBatch = PhotoSyncController.libraryBatch) {
+        self.authorizationStatus = authorizationStatus
+        self.makeBatch = makeBatch
         progress.publisher(for: \.fractionCompleted)
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
@@ -31,21 +44,32 @@ class PhotoSyncController: ObservableObject {
 
     var stopped = false
 
-    func beginSync() throws {
-        if !(try checkPermissionStatus()) {
+    private static func libraryBatch(_ controller: PhotoSyncController) -> SyncBatch {
+        let library = PHAsset.fetchAssets(with: PHFetchOptions())
+        return SyncBatch(count: library.count) { index in
+            let asset = library.object(at: index)
+            return { await controller.startProviderActions(for: asset) }
+        } finish: {
+            await FFCoreDataManager.shared.saveContextIfNeeded()
+        }
+    }
+
+    @discardableResult
+    func beginSync() throws -> Task<Void, Never>? {
+        if !(try checkPermissionStatus(status: authorizationStatus)) {
             throw FilenFotoError.noCameraPermissions
         }
 
         if stopped {
-            return
+            return nil
         }
 
-        let photoLibrary = PHAsset.fetchAssets(with: PHFetchOptions())
-        logger.info("Starting sync of \(photoLibrary.count) photos")
+        let batch = makeBatch(self)
+        logger.info("Starting sync of \(batch.count) photos")
 
-        progress.totalUnitCount = calculateTotalProgressUnits(for: photoLibrary.count)
+        progress.totalUnitCount = calculateTotalProgressUnits(for: batch.count)
 
-        Task.detached(priority: .background) {
+        return Task.detached(priority: .background) {
             await withTaskGroup(of: Void.self) { group in
                 var initialTasks = 0
 
@@ -56,7 +80,7 @@ class PhotoSyncController: ObservableObject {
                             await task()
                         }
                     } else {
-                        if let finishedTask = await group.next() {
+                        if await group.next() != nil {
                             group.addTask {
                                 await task()
                             }
@@ -64,20 +88,18 @@ class PhotoSyncController: ObservableObject {
                     }
                 }
 
-                for fotoAssetIndex in 0..<photoLibrary.count {
-                    let asset = photoLibrary.object(at: fotoAssetIndex)
+                for fotoAssetIndex in 0..<batch.count {
+                    let job = batch.job(fotoAssetIndex)
 
                     if self.stopped {
                         break
                     }
 
-                    await addToWorker {
-                        await self.startProviderActions(for: asset)
-                    }
+                    await addToWorker(task: job)
                 }
             }
 
-            await FFCoreDataManager.shared.saveContextIfNeeded()
+            await batch.finish()
         }
     }
 
