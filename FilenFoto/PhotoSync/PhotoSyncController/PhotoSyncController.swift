@@ -42,7 +42,26 @@ class PhotoSyncController: ObservableObject {
     static let shared = PhotoSyncController()
     let logger = Logger(subsystem: "com.hunterhan.filenfoto", category: "PhotoSyncController")
 
-    var stopped = false
+    private struct RunState {
+        var active: Task<Void, Never>?
+        var stopped = false
+    }
+
+    private let runState = OSAllocatedUnfairLock(initialState: RunState())
+    private let completedUnits = OSAllocatedUnfairLock(initialState: Int64(0))
+
+    var stopped: Bool {
+        get { runState.withLock { $0.stopped } }
+        set { runState.withLock { $0.stopped = newValue } }
+    }
+
+    // Progress is thread-safe, but incrementing its property is a separate read and write.
+    func advanceProgress(by units: Int64) {
+        completedUnits.withLock { completed in
+            completed += units
+            progress.completedUnitCount = completed
+        }
+    }
 
     private static func libraryBatch(_ controller: PhotoSyncController) -> SyncBatch {
         let library = PHAsset.fetchAssets(with: PHFetchOptions())
@@ -60,59 +79,46 @@ class PhotoSyncController: ObservableObject {
             throw FilenFotoError.noCameraPermissions
         }
 
-        if stopped {
-            return nil
-        }
+        return runState.withLock { state in
+            guard !state.stopped else { return nil }
+            if let active = state.active { return active }
 
-        let batch = makeBatch(self)
-        logger.info("Starting sync of \(batch.count) photos")
-
-        progress.totalUnitCount = calculateTotalProgressUnits(for: batch.count)
-
-        return Task.detached(priority: .background) {
-            await withTaskGroup(of: Void.self) { group in
-                var initialTasks = 0
-
-                func addToWorker(task: @escaping () async -> Void) async {
-                    if initialTasks < MAX_CONCURRENT_TASKS {
-                        initialTasks += 1
-                        group.addTask {
-                            await task()
-                        }
-                    } else {
-                        if await group.next() != nil {
-                            group.addTask {
-                                await task()
-                            }
-                        }
-                    }
-                }
-
-                for fotoAssetIndex in 0..<batch.count {
-                    let job = batch.job(fotoAssetIndex)
-
-                    if self.stopped {
-                        break
-                    }
-
-                    await addToWorker(task: job)
-                }
+            let batch = makeBatch(self)
+            logger.info("Starting sync of \(batch.count) photos")
+            completedUnits.withLock { completed in
+                completed = 0
+                progress.completedUnitCount = 0
+                progress.totalUnitCount = calculateTotalProgressUnits(for: batch.count)
             }
 
-            await batch.finish()
+            // Register the task before even an empty run can clear it.
+            let task = Task.detached(priority: .background) { [self] in
+                defer { runState.withLock { $0.active = nil } }
+                await withTaskGroup(of: Void.self) { group in
+                    for index in 0..<batch.count {
+                        if index >= MAX_CONCURRENT_TASKS { _ = await group.next() }
+                        guard !stopped, !Task.isCancelled else { break }
+                        let job = batch.job(index)
+                        group.addTask { await job() }
+                    }
+                }
+                await batch.finish()
+            }
+            state.active = task
+            return task
         }
     }
 
     func startProviderActions(for asset: PHAsset) async {
-        let fotoAsset = FFCoreDataManager.shared.insert(for: asset)
-        let workingAsset = FFWorkingSet.default.requestWorkingSet(for: fotoAsset)
+        let id = typedID(FFCoreDataManager.shared.insert(for: asset))
+        let workingAsset = FFWorkingSet.default.requestWorkingSet(for: id)
 
         do {
             try await workingAsset.retrieveResources(withSupportingPHAsset: asset)
         } catch {
             logger.error("\(error)")
             PhotoContext.shared.report("An error ocurred while pulling resources for \(asset.localIdentifier)")
-            assert(false)
+            advanceProgress(by: calculateTotalProgressUnits(for: 1))
             return
         }
 

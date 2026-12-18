@@ -21,13 +21,14 @@ protocol FFDisplayableImage: ViewWithImage {
 
 class FFImage: UIImageView, FFDisplayableImage {
     var workingAsset: WorkingSetFotoAsset
+    private var loadTask: Task<Void, Never>?
     let logger = Logger(subsystem: "com.hunterhan.FilenFoto", category: "FFImage")
     
     init(workingAsset: WorkingSetFotoAsset, thumbnail: UIImage?) {
         self.workingAsset = workingAsset
         super.init(image: thumbnail)
         
-        Task.detached(priority: .background) {
+        loadTask = Task.detached(priority: .background) { [weak self] in
             guard let imageResource = try? await workingAsset.resource(for: .photo, cancellable: true), let uiImage = UIImage(contentsOfFile: imageResource.path()) else {
                 return
             }
@@ -41,6 +42,8 @@ class FFImage: UIImageView, FFDisplayableImage {
         }
     }
     
+    deinit { loadTask?.cancel() }
+
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }

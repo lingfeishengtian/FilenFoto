@@ -1,98 +1,78 @@
-//
-//  File.swift
-//  FilenFoto
-//
-//  Created by Hunter Han on 9/21/25.
-//
-
 import CoreData
 import Foundation
 import Photos
 
 extension PhotoSyncController {
     func runProviders(for workingAsset: WorkingSetFotoAsset, supportingPHAsset: PHAsset) async {
-        let providerManagedContext = FFCoreDataManager.shared.newChildContext()
-        let fotoAsset = providerManagedContext.object(with: await workingAsset.asset.underlyingObject.objectID) as? FotoAsset
-
-        guard let fotoAsset else {
-            logger.error("FotoAsset was nil")
-            return
-        }
-
-        let providerStatuses = fotoAsset.providerStatuses as? Set<ProviderStatus>
-        
-        let providerProgress = Progress(totalUnitCount: AvailableProvider.totalProgressWeight)
-        progress.addChild(providerProgress, withPendingUnitCount: AvailableProvider.totalProgressWeight)
-
-        for potentialProvider in AvailableProvider.allCases {
-            let providerDelegate = potentialProvider.provider
-            var currentProviderStatus: ProviderStatus
-
-            if let existingProviderStatus = providerStatuses?.first(where: { $0.provider == potentialProvider }) {
-                currentProviderStatus = existingProviderStatus
-            } else {
-                currentProviderStatus = ProviderStatus(context: providerManagedContext)
-                currentProviderStatus.parentAsset = fotoAsset
-                currentProviderStatus.provider = potentialProvider
-                currentProviderStatus.state = .notStarted
-            }
-
-            func execute(perform action: @escaping () async throws -> ProviderCompletion?) async throws {
-                var completion: ProviderCompletion?
-
-                do {
-                    completion = try await action()
-                    currentProviderStatus.state = .succeded
-                    currentProviderStatus.failureMessage = nil
-                    currentProviderStatus.version = providerDelegate.version
-                } catch let error as FilenFotoError {
-                    currentProviderStatus.state = .failed
-                    currentProviderStatus.failureMessage = "\(error.errorDescription ?? "No error description found")"
-                } catch {
-                    currentProviderStatus.state = .failed
-                    currentProviderStatus.failureMessage = "\(error.localizedDescription)"
-                }
-
-                try providerManagedContext.save()
-                await FFCoreDataManager.shared.saveContextIfNeeded()
-                if let completion {
-                    completion()
-                }
-            }
-
+        for provider in AvailableProvider.allCases {
+            defer { advanceProgress(by: provider.progressWeight) }
             do {
-                switch currentProviderStatus.state {
-                case .notStarted:
-                    try await execute {
-                        try await providerDelegate.initiateProtocol(for: workingAsset, with: fotoAsset, supportingPHAsset: supportingPHAsset)
-                    }
-                case .failed:
-                    try await execute {
-                        try await providerDelegate.retryFailedActions(for: workingAsset, with: fotoAsset, supportingPHAsset: supportingPHAsset)
-                    }
-                case .succeded:
-                    for versionUpgrade in currentProviderStatus.version..<providerDelegate.version {
-                        try await execute {
-                            try await providerDelegate.incrementlyMigrate(workingAsset, with: fotoAsset, supportingPHAsset: supportingPHAsset, from: versionUpgrade)
-                        }
-                    }
-
-                    if providerDelegate.version != currentProviderStatus.version {
-                        logger.critical(
-                            "The version after migration is not updated or is different from the current provider version. Current version: \(currentProviderStatus.version), Current provider version: \(providerDelegate.version)"
-                        )
-                    }
-                }
-                
-                providerProgress.completedUnitCount += potentialProvider.progressWeight
+                try await run(provider, for: workingAsset, supportingPHAsset: supportingPHAsset)
             } catch {
-                logger.error("An unrecoverable error occurred in the photoSyncController: \(error)")
-
-                providerProgress.cancel()
-                providerProgress.completedUnitCount += providerProgress.totalUnitCount
-                return
+                logger.error("Could not persist provider state for \(provider.rawValue): \(error)")
             }
         }
     }
 
+    private func run(_ provider: AvailableProvider, for workingAsset: WorkingSetFotoAsset, supportingPHAsset: PHAsset) async throws {
+        let id = workingAsset.assetID
+        let delegate = provider.provider
+        // Only value snapshots leave the context. Re-fetch after each asynchronous provider operation.
+        let (state, version) = try await withTemporaryManagedObjectContext(id) { asset in
+            let status = asset.status(for: provider)
+            return (status?.state ?? .notStarted, status?.version ?? 0)
+        }
+
+        func execute(version: Int16, action: () async throws -> ProviderCompletion?) async throws -> Bool {
+            let completion: ProviderCompletion?
+            let failure: String?
+            do {
+                completion = try await action()
+                failure = nil
+            } catch {
+                completion = nil
+                if let message = (error as? FilenFotoError)?.errorDescription {
+                    failure = String(localized: message)
+                } else {
+                    failure = error.localizedDescription
+                }
+            }
+
+            try await withTemporaryManagedObjectContext(id) { asset, context in
+                let status = asset.status(for: provider) ?? ProviderStatus(context: context)
+                status.parentAsset = asset
+                status.provider = provider
+                status.state = failure == nil ? .succeded : .failed
+                status.failureMessage = failure
+                if failure == nil { status.version = version }
+            }
+            completion?()
+            return failure == nil
+        }
+
+        switch state {
+        case .notStarted:
+            _ = try await execute(version: delegate.version) {
+                try await delegate.initiateProtocol(for: workingAsset, supportingPHAsset: supportingPHAsset)
+            }
+        case .failed:
+            _ = try await execute(version: delegate.version) {
+                try await delegate.retryFailedActions(for: workingAsset, supportingPHAsset: supportingPHAsset)
+            }
+        case .succeded:
+            guard version < delegate.version else { return }
+            for previousVersion in version..<delegate.version {
+                let migrated = try await execute(version: previousVersion + 1) {
+                    try await delegate.incrementlyMigrate(workingAsset, supportingPHAsset: supportingPHAsset, from: previousVersion)
+                }
+                guard migrated else { break }
+            }
+        }
+    }
+}
+
+private extension FotoAsset {
+    func status(for provider: AvailableProvider) -> ProviderStatus? {
+        (providerStatuses as? Set<ProviderStatus>)?.first { $0.provider == provider }
+    }
 }
