@@ -10,8 +10,20 @@ import CoreData
 import os
 
 final class FFWorkingSet {
-    private init() {}
-    static let `default` = FFWorkingSet()
+    private let assetManager: FFResourceManager
+    private let directory: URL
+    private let io: WorkingSetIO
+
+    init(assetManager: FFResourceManager, cache: FFResourceCacheManager, directory: URL) {
+        self.assetManager = assetManager
+        self.directory = directory
+        io = WorkingSetIO(
+            cacheOut: { await cache.cacheOut(from: $0, to: $1) },
+            insert: { try await cache.insert(remoteResourceId: $0, fileUrl: $1) },
+            download: assetManager.filenDownload,
+            cancel: assetManager.cancelDownload
+        )
+    }
     
     private let workingSetMap = NSMapTable<NSManagedObjectID, WorkingSetFotoAsset>(
         keyOptions: .strongMemory,
@@ -32,7 +44,7 @@ final class FFWorkingSet {
                 return workingAsset
             }
             
-            let workingAsset = WorkingSetFotoAsset(asset: typedObjectId)
+            let workingAsset = WorkingSetFotoAsset(asset: typedObjectId, assetManager: assetManager, directory: directory, io: io)
 
             workingSetMap.setObject(workingAsset, forKey: assetObjectId)
             return workingAsset

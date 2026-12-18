@@ -8,15 +8,25 @@
 import SwiftUI
 
 @main
+@MainActor
 struct FilenFotoApp: App {
 
     @Environment(\.scenePhase) private var scenePhase
+    private let dependencies: AppDependencies?
+
+    init() {
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+            dependencies = nil
+        } else {
+            dependencies = AppDependencies()
+        }
+    }
     
     func onSceneChange(_ oldPhase: ScenePhase, _ newPhase: ScenePhase) {
         switch newPhase {
         case .background:
             Task { @MainActor in
-                await FFCoreDataManager.shared.saveContextIfNeeded()
+                await dependencies?.persistence.saveContextIfNeeded()
             }
         default:
             break
@@ -25,13 +35,12 @@ struct FilenFotoApp: App {
     
     var body: some Scene {
         WindowGroup {
-            if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
-                Color.clear
-            } else {
-                ContentView()
-                    .environmentObject(PhotoContext.shared)
-                    .environment(\.managedObjectContext, FFCoreDataManager.shared.mainContext)
+            if let dependencies {
+                ContentView(dependencies: dependencies)
+                    .environmentObject(dependencies.session)
                     .onChange(of: scenePhase, onSceneChange)
+            } else {
+                Color.clear
             }
         }
     }

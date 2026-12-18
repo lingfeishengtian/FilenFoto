@@ -16,12 +16,8 @@ struct FFResourceCacheManagerTests {
         folder = store.directory.appendingPathComponent("cache")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         cache = FFResourceCacheManager(manager: store.manager, directory: folder, capacity: 8)
-        // Core Data can also deliver prepareForDeletion on the parent during save.
-        let parentContext = store.manager.newChildContext().parent!
-        let owner = cache
-        parentContext.performAndWait { parentContext.userInfo["resourceCache"] = owner }
+        store.manager.installResourceCache(cache)
         let context = store.manager.mainContext
-        context.userInfo["resourceCache"] = owner
         let parent = FotoAsset(context: context)
         parent.uuid = UUID()
         parent.dateCreated = .now
@@ -37,9 +33,6 @@ struct FFResourceCacheManagerTests {
     }
 
     private func tearDown() {
-        let parent = store.manager.newChildContext().parent!
-        parent.performAndWait { parent.userInfo.removeObject(forKey: "resourceCache") }
-        store.manager.mainContext.userInfo.removeObject(forKey: "resourceCache")
         do { try store.close() } catch { Issue.record(error) }
     }
 

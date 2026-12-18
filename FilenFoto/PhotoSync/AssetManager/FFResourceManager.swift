@@ -13,6 +13,14 @@ import os.log
 class FFResourceManager {
     let logger = Logger(subsystem: Bundle.main.bundlePath, category: "FFAssetManager")
 
+    let manager: FFCoreDataManager
+    let session: PhotoContext
+
+    init(manager: FFCoreDataManager, session: PhotoContext) {
+        self.manager = manager
+        self.session = session
+    }
+
     private func validate(remoteResources: [RemoteResource], existIn workingDirectory: URL) -> Bool {
         let contentsOfWorkingDirectory = (try? FileManager.default.contentsOfDirectory(at: workingDirectory, includingPropertiesForKeys: .none)) ?? []
 
@@ -32,7 +40,7 @@ class FFResourceManager {
         -> WorkingAssetState
     {
         let resources = PHAssetResource.assetResources(for: iosPhotoAsset)
-        let existingState = try await withTemporaryManagedObjectContext(parentContextFotoAsset) { [self] dbAsset -> WorkingAssetState? in
+        let existingState = try await withTemporaryManagedObjectContext(parentContextFotoAsset, manager: manager) { [self] dbAsset -> WorkingAssetState? in
             let existing = dbAsset.remoteResourcesArray
             guard !existing.isEmpty, iosPhotoAsset.modificationDate == dbAsset.dateModified,
                   resources.count == existing.count else { return nil }
@@ -60,7 +68,7 @@ class FFResourceManager {
             staged.append((id, resource.type, resource.originalFilename, hash))
         }
 
-        try await withTemporaryManagedObjectContext(parentContextFotoAsset) { [staged] dbAsset, context in
+        try await withTemporaryManagedObjectContext(parentContextFotoAsset, manager: manager) { [staged] dbAsset, context in
             for oldResource in dbAsset.remoteResourcesArray {
                 oldResource.isMarkedForDeletion = true
             }
@@ -79,7 +87,7 @@ class FFResourceManager {
     /// Syncs resources from the working directory without retaining managed objects during transfers.
     func syncResources(in workingDirectory: URL, for fotoAssetId: FFObjectID<FotoAsset>) async throws {
         let folder = try await filenCreateRootFolderIfNeeded(fotoAssetId: fotoAssetId)
-        let (uploads, deletions) = try await withTemporaryManagedObjectContext(fotoAssetId) { dbAsset in
+        let (uploads, deletions) = try await withTemporaryManagedObjectContext(fotoAssetId, manager: manager) { dbAsset in
             let resources = dbAsset.remoteResourcesArray
             let uploads = resources.filter { $0.filenUuid == nil && !$0.isMarkedForDeletion }.map { typedID($0) }
             let deletions = resources.filter { $0.isMarkedForDeletion }.map { typedID($0) }
@@ -94,14 +102,14 @@ class FFResourceManager {
     }
 
     private func filenCreateRootFolderIfNeeded(fotoAssetId: FFObjectID<FotoAsset>) async throws -> UUID {
-        if let existing = try await withTemporaryManagedObjectContext(fotoAssetId, { $0.filenResourceFolderUuid }) {
+        if let existing = try await withTemporaryManagedObjectContext(fotoAssetId, manager: manager, { $0.filenResourceFolderUuid }) {
             return existing
         }
-        let client = try PhotoContext.shared.unwrappedFilenClient()
-        let root = try PhotoContext.shared.unwrappedRootFolderDirectory()
+        let client = try session.unwrappedFilenClient()
+        let root = try session.unwrappedRootFolderDirectory()
         let directory = try await client.createDirInDir(parentUuid: root.uuidString, name: UUID().uuidString)
         guard let id = UUID(uuidString: directory.uuid) else { throw FilenFotoError.invalidFile }
-        try await withTemporaryManagedObjectContext(fotoAssetId) { $0.filenResourceFolderUuid = id }
+        try await withTemporaryManagedObjectContext(fotoAssetId, manager: manager) { $0.filenResourceFolderUuid = id }
         return id
     }
 

@@ -3,15 +3,13 @@ import Foundation
 import os.log
 
 actor FFResourceCacheManager {
-    static let shared = FFResourceCacheManager()
-
     let photoCacheMaximumSize: UInt64
     let persistedPhotoCacheFolder: URL
     private let manager: FFCoreDataManager
     private let logger = Logger(subsystem: "com.hunterhan.FilenFoto", category: "AssetManager")
     private(set) var currentSizeOfCache: UInt64
 
-    init(manager: FFCoreDataManager = .shared, directory: URL = FileManager.photoCacheDirectory,
+    init(manager: FFCoreDataManager, directory: URL,
          capacity: UInt64 = 200 * 1024 * 1024) {
         self.manager = manager
         persistedPhotoCacheFolder = directory

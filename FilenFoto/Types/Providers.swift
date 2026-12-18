@@ -11,15 +11,6 @@ enum AvailableProvider: Int16, CaseIterable, RawRepresentable {
     case thumbnailProvider = 1
     case placemarkProvider = 2
 
-    var provider: PhotoActionProviderDelegate {
-        switch self {
-        case .thumbnailProvider:
-            return ThumbnailProvider.shared
-        case .placemarkProvider:
-            return PlacemarkProvider.shared
-        }
-    }
-    
     var name: LocalizedStringResource {
         switch self {
         case .thumbnailProvider:
@@ -58,6 +49,18 @@ enum AvailableProvider: Int16, CaseIterable, RawRepresentable {
     }
 #endif // DEBUG
 
+}
+
+struct PhotoSyncProviders {
+    let thumbnail: ThumbnailProvider
+    let placemark: PlacemarkProvider
+
+    subscript(provider: AvailableProvider) -> any PhotoActionProviderDelegate {
+        switch provider {
+        case .thumbnailProvider: thumbnail
+        case .placemarkProvider: placemark
+        }
+    }
 }
 
 enum ProviderState: Int16 {

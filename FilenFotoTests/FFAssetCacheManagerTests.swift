@@ -5,6 +5,7 @@
 //  Created by Hunter Han on 9/13/25.
 //
 
+import CoreData
 import Foundation
 import Photos
 import Testing
@@ -24,7 +25,8 @@ func generateRandomResourceType() -> PHAssetResourceType {
 @MainActor
 @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["FILEN_LIVE_TESTS"] == "1"))
 struct FFAssetCacheManagerTests {
-    let context = FFCoreDataManager.shared.mainContext
+    let dependencies = AppDependencies()
+    var context: NSManagedObjectContext { dependencies.persistence.mainContext }
 
     /// This resets every test
     func generateTestRemoteResources(count: Int = 10) -> [RemoteResource] {
@@ -49,14 +51,14 @@ struct FFAssetCacheManagerTests {
 
     var maxNumberInCache: Int { get async {
         Int(
-            floor(Double(await FFResourceCacheManager.shared.photoCacheMaximumSize) / Double(TestResourceManager.shared.testImageFileSize))) }
+            floor(Double(await dependencies.cache.photoCacheMaximumSize) / Double(TestResourceManager.shared.testImageFileSize))) }
     }
 
     @Test func testSimpleInsertion() async {
         let testRemoteResources = generateTestRemoteResources(count: 10)
 
         await insert(remoteResources: testRemoteResources)
-        await FFCoreDataManager.shared.saveContextIfNeeded()
+        await dependencies.persistence.saveContextIfNeeded()
         await assertCoreDataIntegrity(withOriginal: testRemoteResources)
         await clear(remoteResources: testRemoteResources)
     }
@@ -65,7 +67,7 @@ struct FFAssetCacheManagerTests {
         let testRemoteResources = generateTestRemoteResources(count: await maxNumberInCache + 1)
 
         await insert(remoteResources: testRemoteResources)
-        await FFCoreDataManager.shared.saveContextIfNeeded()
+        await dependencies.persistence.saveContextIfNeeded()
         await assertCoreDataIntegrity(withOriginal: testRemoteResources)
         await clear(remoteResources: testRemoteResources)
     }
@@ -73,7 +75,7 @@ struct FFAssetCacheManagerTests {
     func insert(remoteResources: [RemoteResource]) async {
         for resource in remoteResources {
             await #expect(throws: Never.self) {
-                try await FFResourceCacheManager.shared.insert(remoteResourceId: typedID(resource), fileUrl: TestResourceManager.shared.testImage)
+                try await dependencies.cache.insert(remoteResourceId: typedID(resource), fileUrl: TestResourceManager.shared.testImage)
             }
         }
     }
@@ -119,7 +121,7 @@ struct FFAssetCacheManagerTests {
     }
     
     func checkCacheFolder(has expectedCount: Int) async {
-        let cacheFolder = await FFResourceCacheManager.shared.persistedPhotoCacheFolder
+        let cacheFolder = await dependencies.cache.persistedPhotoCacheFolder
         let fileManager = FileManager.default
         let filesOnDisk = (try? fileManager.contentsOfDirectory(at: cacheFolder, includingPropertiesForKeys: nil)) ?? []
         #expect(filesOnDisk.count == expectedCount)

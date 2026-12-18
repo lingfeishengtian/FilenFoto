@@ -29,5 +29,6 @@ protocol PhotoDataSourceProtocol {
     /// - Parameter photoId: The `FotoAsset` for which the `FFDisplayableImage` is requested for
     /// - Returns a `FFDisplayableImage`
     func photo(for photoId: ReadOnlyNSManagedObject<FotoAsset>) -> FFDisplayableImage?
+    func readOnlyAsset(_ asset: FotoAsset) -> ReadOnlyNSManagedObject<FotoAsset>
     func fetchRequestController() -> NSFetchedResultsController<FotoAsset>
 }

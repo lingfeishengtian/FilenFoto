@@ -11,10 +11,9 @@ import Photos
 import os
 
 actor FFCoreDataManager {
-    static let shared = FFCoreDataManager()
-    
     private let persistentContainer: NSPersistentContainer
     private let backgroundContext: NSManagedObjectContext
+    private let cacheOwner = ResourceCacheOwner()
     
     let logger = Logger(subsystem: "com.hunterhan.FilenFoto", category: "CoreData")
     
@@ -42,10 +41,16 @@ actor FFCoreDataManager {
                 fatalError("Failed to load Core Data stack: \(error)")
             }
         }
-        persistentContainer.viewContext.automaticallyMergesChangesFromParent = true
-        
+        let viewContext = persistentContainer.viewContext
+        let cacheOwner = self.cacheOwner
+        viewContext.automaticallyMergesChangesFromParent = true
+        viewContext.userInfo[ResourceCacheOwner.contextKey] = cacheOwner
+
         let writer = persistentContainer.newBackgroundContext()
-        writer.performAndWait { writer.automaticallyMergesChangesFromParent = true }
+        writer.performAndWait {
+            writer.automaticallyMergesChangesFromParent = true
+            writer.userInfo[ResourceCacheOwner.contextKey] = cacheOwner
+        }
         backgroundContext = writer
     }
     
@@ -144,8 +149,16 @@ actor FFCoreDataManager {
         }
     }
 
+    nonisolated func installResourceCache(_ cache: FFResourceCacheManager) {
+        cacheOwner.set(cache)
+    }
+
     nonisolated func newStoreContext() -> NSManagedObjectContext {
-        persistentContainer.newBackgroundContext()
+        let context = persistentContainer.newBackgroundContext()
+        context.performAndWait {
+            context.userInfo[ResourceCacheOwner.contextKey] = cacheOwner
+        }
+        return context
     }
 
     nonisolated func newChildContext() -> NSManagedObjectContext {

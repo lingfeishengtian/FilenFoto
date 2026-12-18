@@ -12,14 +12,17 @@ import Photos
 actor PlacemarkProvider: PhotoActionProviderDelegate {
     let version: Int16 = 1
     
-    private init() {}
-    static let shared = PlacemarkProvider()
+    private let manager: FFCoreDataManager
+
+    init(manager: FFCoreDataManager) {
+        self.manager = manager
+    }
     
     func initiateProtocol(for workingSetAsset: WorkingSetFotoAsset, supportingPHAsset: PHAsset) async throws -> ProviderCompletion? {
         if let location = supportingPHAsset.location, let reverseGeocodingRequest = MKReverseGeocodingRequest(location: location) {
             let mapItems = try await reverseGeocodingRequest.mapItems
             if let mapItem = mapItems.first {
-                try await withTemporaryManagedObjectContext(workingSetAsset.assetID) { fotoAsset, objectContext in
+                try await withTemporaryManagedObjectContext(workingSetAsset.assetID, manager: manager) { fotoAsset, objectContext in
                     if let existingPlacemark = fotoAsset.placemark {
                         objectContext.delete(existingPlacemark)
                     }

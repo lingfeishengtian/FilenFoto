@@ -124,7 +124,8 @@ struct FFWorkingSetConcurrencyTests {
             resource.parentAsset = asset
         }
         try context.save()
-        let working = WorkingSetFotoAsset(asset: typedID(asset), manager: store.manager,
+        let assetManager = FFResourceManager(manager: store.manager, session: PhotoContext())
+        let working = WorkingSetFotoAsset(asset: typedID(asset), assetManager: assetManager,
             directory: store.directory, io: transfers.io)
         let path = working.workingSetRootFolder.appending(path: photoID.uuidString)
         try await body(working, path)
@@ -224,18 +225,19 @@ struct FFWorkingSetConcurrencyTests {
 
         let id = typedID(asset)
         let transfers = Transfers()
+        let assetManager = FFResourceManager(manager: store.manager, session: PhotoContext())
         var replacement: WorkingSetFotoAsset?
         var oldIO = transfers.io
         // The last strong reference is gone, so a new caller can create another
         // instance for this ID while the old one is cleaning up its files.
         oldIO.willRetire = {
-            let next = WorkingSetFotoAsset(asset: id, manager: store.manager,
+            let next = WorkingSetFotoAsset(asset: id, assetManager: assetManager,
                 directory: store.directory, io: transfers.io)
             replacement = next
             try FileManager.default.createDirectory(at: next.workingSetRootFolder, withIntermediateDirectories: true)
             try Transfers.contents.write(to: next.workingSetRootFolder.appending(path: "replacement"))
         }
-        var original: WorkingSetFotoAsset? = WorkingSetFotoAsset(asset: id, manager: store.manager,
+        var original: WorkingSetFotoAsset? = WorkingSetFotoAsset(asset: id, assetManager: assetManager,
             directory: store.directory, io: oldIO)
         weak var retiring = original
         original = nil

@@ -3,22 +3,26 @@ import Foundation
 import Photos
 
 extension PhotoSyncController {
-    func runProviders(for workingAsset: WorkingSetFotoAsset, supportingPHAsset: PHAsset) async {
+    func runProviders(for workingAsset: WorkingSetFotoAsset, supportingPHAsset: PHAsset,
+                      manager: FFCoreDataManager, providers: PhotoSyncProviders) async {
         for provider in AvailableProvider.allCases {
             defer { advanceProgress(by: provider.progressWeight) }
             do {
-                try await run(provider, for: workingAsset, supportingPHAsset: supportingPHAsset)
+                try await run(
+                    provider, delegate: providers[provider], for: workingAsset, supportingPHAsset: supportingPHAsset,
+                    manager: manager
+                )
             } catch {
                 logger.error("Could not persist provider state for \(provider.rawValue): \(error)")
             }
         }
     }
 
-    private func run(_ provider: AvailableProvider, for workingAsset: WorkingSetFotoAsset, supportingPHAsset: PHAsset) async throws {
+    private func run(_ provider: AvailableProvider, delegate: any PhotoActionProviderDelegate, for workingAsset: WorkingSetFotoAsset,
+                     supportingPHAsset: PHAsset, manager: FFCoreDataManager) async throws {
         let id = workingAsset.assetID
-        let delegate = provider.provider
         // Only value snapshots leave the context. Re-fetch after each asynchronous provider operation.
-        let (state, version) = try await withTemporaryManagedObjectContext(id) { asset in
+        let (state, version) = try await withTemporaryManagedObjectContext(id, manager: manager) { asset in
             let status = asset.status(for: provider)
             return (status?.state ?? .notStarted, status?.version ?? 0)
         }
@@ -38,7 +42,7 @@ extension PhotoSyncController {
                 }
             }
 
-            try await withTemporaryManagedObjectContext(id) { asset, context in
+            try await withTemporaryManagedObjectContext(id, manager: manager) { asset, context in
                 let status = asset.status(for: provider) ?? ProviderStatus(context: context)
                 status.parentAsset = asset
                 status.provider = provider

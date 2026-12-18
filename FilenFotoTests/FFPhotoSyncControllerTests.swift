@@ -131,7 +131,7 @@ struct FFPhotoSyncControllerTests {
     }
 
     @Test func simultaneousRetrievalsDoNotLoseProgress() {
-        let controller = PhotoSyncController()
+        let controller = SyncProbe().controller(count: 0)
         controller.progress = ConcurrentReadProgress()
         controller.progress.totalUnitCount = 2 * WORKING_SET_ASSET_RETRIEVAL_UNITS
         DispatchQueue.concurrentPerform(iterations: 2) { _ in
