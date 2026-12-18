@@ -14,13 +14,18 @@ actor FFResourceCacheManager {
     static let shared = FFResourceCacheManager()
 
     // Temporary constant variable for now
-    let photoCacheMaximumSize: UInt64 = 200 * 1024 * 1024  // 200 MB
+    let photoCacheMaximumSize: UInt64
+    private let manager: FFCoreDataManager
     var currentSizeOfCache: UInt64
 
     let logger = Logger(subsystem: "com.hunterhan.FilenFoto", category: "AssetManager")
-    let persistedPhotoCacheFolder = FileManager.photoCacheDirectory
+    let persistedPhotoCacheFolder: URL
 
-    private init() {
+    init(manager: FFCoreDataManager = .shared, directory: URL = FileManager.photoCacheDirectory,
+         capacity: UInt64 = 200 * 1024 * 1024) {
+        self.manager = manager
+        self.persistedPhotoCacheFolder = directory
+        self.photoCacheMaximumSize = capacity
         self.currentSizeOfCache = 0
 
         let cacheFetchRequest: NSFetchRequest<NSFetchRequestResult> = CachedResource.fetchRequest()
@@ -40,7 +45,7 @@ actor FFResourceCacheManager {
         cacheFetchRequest.propertiesToFetch = [sumExpressionDescription]
 
         do {
-            let objectContext = FFCoreDataManager.shared.newChildContext()
+            let objectContext = manager.newChildContext()
             let fetchedQueryResult = try objectContext.fetch(cacheFetchRequest)
 
             if let resultDict = fetchedQueryResult.first as? [String: Any],
@@ -76,8 +81,9 @@ actor FFResourceCacheManager {
             return
         }
 
-        let objectContext = FFCoreDataManager.shared.newChildContext()
+        let objectContext = manager.newChildContext()
         
+        objectContext.userInfo["resourceCache"] = self
         let fetchRequest = CachedResource.fetchRequest()
         fetchRequest.sortDescriptors = [NSSortDescriptor(key: #keyPath(CachedResource.lastAccessDate), ascending: true)]
 
@@ -94,7 +100,7 @@ actor FFResourceCacheManager {
         do {
             try objectContext.save()
             
-            await FFCoreDataManager.shared.saveContextIfNeeded()
+            await manager.saveContextIfNeeded()
         } catch {
             logger.error("Failed to save context: \(error.localizedDescription)")
         }
@@ -106,7 +112,7 @@ actor FFResourceCacheManager {
             throw FilenFotoError.invalidFile
         }
         
-        try await withTemporaryManagedObjectContext(remoteResourceId) { remoteResource, objectContext in
+        try await withTemporaryManagedObjectContext(remoteResourceId, manager: manager) { remoteResource, objectContext in
             if let cachedResource = remoteResource.cachedResource {
                 cachedResource.lastAccessDate = .now
                 return
@@ -128,6 +134,7 @@ actor FFResourceCacheManager {
                 
                 await ensureCacheSizeLimit()
             } catch {
+                objectContext.userInfo["resourceCache"] = self
                 objectContext.delete(cachedResource)
                 
                 throw error
@@ -138,7 +145,7 @@ actor FFResourceCacheManager {
     // TODO: Temp move all instances of getting the cache directory into an extension of the cache NSManagedObject
     func cacheOut(from remoteResourceId: FFObjectID<RemoteResource>, to destinationURL: URL) async -> Bool {
         do {
-            return try await withTemporaryManagedObjectContext(remoteResourceId) { remoteResource, objectContext in
+            return try await withTemporaryManagedObjectContext(remoteResourceId, manager: manager) { remoteResource, objectContext in
                 guard let cachedResource = remoteResource.cachedResource else {
                     return false
                 }
@@ -157,6 +164,7 @@ actor FFResourceCacheManager {
                     logger.warning("The cache file doesn't exist at \(cachedUrlLocation) or \(error), deleting the CacheResource")
                 }
                 
+                objectContext.userInfo["resourceCache"] = self
                 objectContext.delete(cachedResource)
                 return false
             }
@@ -172,8 +180,10 @@ extension CachedResource {
     override public func prepareForDeletion() {
         super.prepareForDeletion()
 
+        // Direct eviction belongs to the cache that owns this context.
+        let cache = managedObjectContext?.userInfo["resourceCache"] as? FFResourceCacheManager ?? .shared
         Task {
-            await FFResourceCacheManager.shared.delete(self)
+            await cache.delete(self)
         }
     }
 }

@@ -11,6 +11,7 @@ import Testing
 
 @testable import FilenFoto
 
+@Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["FILEN_LIVE_TESTS"] == "1"))
 struct FFAssetManagerTester {
     let context = FFCoreDataManager.shared.newChildContext()
     
@@ -47,11 +48,6 @@ struct FFAssetManagerTester {
     }
     
     @Test func testLivePhotoAsset() async throws {
-        // Infinite wait
-        while true {
-            try await Task.sleep(nanoseconds: 1_000_000)
-        }
-        
         ensureEnvironmentIsSetUpForTesting()
         let insertedAsset = try! await fetchAssetsFromLibrary(testAsset: testLivePhotoAsset)
         await uploadAssetsAndValidate(testAsset: testLivePhotoAsset, insertedFotoAsset: insertedAsset)
@@ -59,11 +55,11 @@ struct FFAssetManagerTester {
     }
     
     @Test func testWorkingSet() async throws {
-        let insertedFotoAsset = FFCoreDataManager.shared.insert(for: testAsset)
+        let insertedFotoAsset = FFCoreDataManager.shared.insert(for: testLivePhotoAsset)
         await FFCoreDataManager.shared.saveContextIfNeeded()
 
         let task = Task {
-            let workingAsset = WorkingSetFotoAsset(asset: insertedFotoAsset)
+            let workingAsset = WorkingSetFotoAsset(asset: typedID(insertedFotoAsset))
             
             try await workingAsset.retrieveResources(withSupportingPHAsset: testLivePhotoAsset)
             
@@ -79,12 +75,7 @@ struct FFAssetManagerTester {
             }
         }
         
-        // Wait 1 second then cancel task
-        try await Task.sleep(nanoseconds: 5_000_000_000)
-//        await task.result
-        
-//        // Validate that working directory doesn't exist (because we uploaded all assets) and deinited workingAsset
-//        #expect(!FileManager.default.fileExists(atPath: workingAsset.workingSetRootFolder.path))
+        try await task.value
     }
     
     func doesUUIDExistInFilen(fileUuid: UUID, parentUuid: UUID) async throws -> Bool {
@@ -129,7 +120,7 @@ struct FFAssetManagerTester {
         try? FileManager.default.createDirectory(at: workingDirectory, withIntermediateDirectories: true, attributes: nil)
 
         do {
-            try await assetsManager.fetchAssets(for: insertedFotoAsset, from: testAsset, writeTo: workingDirectory)
+            try await assetsManager.fetchAssets(for: typedID(insertedFotoAsset), from: testAsset, writeTo: workingDirectory)
         } catch {
             #expect(Bool(false), "\(error)")
         }
@@ -155,7 +146,7 @@ struct FFAssetManagerTester {
         let workingDirectory = workingDirectory(for: insertedFotoAsset)
         
         do {
-            try await assetManager.syncResources(in: workingDirectory, for: insertedFotoAsset)
+            try await assetManager.syncResources(in: workingDirectory, for: typedID(insertedFotoAsset))
         } catch {
             #expect(Bool(false), "\(error)")
         }

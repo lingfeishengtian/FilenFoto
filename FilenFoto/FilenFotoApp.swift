@@ -9,7 +9,7 @@ import SwiftUI
 
 @main
 struct FilenFotoApp: App {
-    @StateObject var photoContext = PhotoContext.shared
+
     @Environment(\.scenePhase) private var scenePhase
     
     func onSceneChange(_ oldPhase: ScenePhase, _ newPhase: ScenePhase) {
@@ -25,10 +25,14 @@ struct FilenFotoApp: App {
     
     var body: some Scene {
         WindowGroup {
-            ContentView()
-                .environmentObject(photoContext)
-                .environment(\.managedObjectContext, FFCoreDataManager.shared.mainContext)
-                .onChange(of: scenePhase, onSceneChange)
+            if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+                Color.clear
+            } else {
+                ContentView()
+                    .environmentObject(PhotoContext.shared)
+                    .environment(\.managedObjectContext, FFCoreDataManager.shared.mainContext)
+                    .onChange(of: scenePhase, onSceneChange)
+            }
         }
     }
 }
