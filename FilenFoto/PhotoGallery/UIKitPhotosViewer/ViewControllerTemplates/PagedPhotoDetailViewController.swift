@@ -5,11 +5,12 @@
 //  Created by Hunter Han on 8/24/25.
 //
 
+import CoreData
 import Foundation
 import UIKit
 
 /// Other classes inherit this class if they need a more detailed paged detail view controller
-class PagedPhotoDetailViewController: PhotoGalleryTemplateViewController {
+class PagedPhotoDetailViewController: PhotoGalleryTemplateViewController, NSFetchedResultsControllerDelegate {
     var pagedController = UIPageViewController(transitionStyle: .scroll, navigationOrientation: .horizontal, options: nil)
     var animationController: PhotoHeroAnimationController!
 
@@ -26,6 +27,7 @@ class PagedPhotoDetailViewController: PhotoGalleryTemplateViewController {
         view.addSubview(pagedController.view)
         
         try? fetchResultsController.performFetch()
+        fetchResultsController.delegate = self
         
         pagedController.delegate = self
         pagedController.dataSource = self
@@ -56,6 +58,15 @@ class PagedPhotoDetailViewController: PhotoGalleryTemplateViewController {
             animationController: animationController,
             image: image, imageId: objectId,
             photoGalleryContext: photoGalleryContext)
+    }
+
+    func controller(
+        _ controller: NSFetchedResultsController<any NSFetchRequestResult>,
+        didChangeContentWith snapshot: NSDiffableDataSourceSnapshotReference
+    ) {
+        for case let page as ChildPageTemplateViewController in pagedController.children {
+            page.refreshThumbnail()
+        }
     }
 
     func onPageChanged(to objectId: PhotoIdentifier) {}

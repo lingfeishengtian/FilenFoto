@@ -59,6 +59,7 @@ class ScrollableImageViewController: ChildPageTemplateViewController, PagedPhoto
             contentView.heightAnchor.constraint(equalTo: scrollView.heightAnchor)
         ])
         
+        image.onImageChanged = { [weak self] in self?.recenterImage() }
         panGestureRecognizer.delegate = self
         
         recenterImage()

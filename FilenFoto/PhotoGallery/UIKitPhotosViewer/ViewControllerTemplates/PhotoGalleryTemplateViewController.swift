@@ -11,7 +11,9 @@ import Combine
 import os
 import CoreData
 
-class PhotoGalleryTemplateViewController: UIViewController {
+class PhotoGalleryTemplateViewController: UIViewController, UICollectionViewDataSourcePrefetching {
+    private var prefetchedThumbnails: [IndexPath: (GalleryThumbnailKey, GalleryThumbnailRequest)] = [:]
+
     private let logger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "FilenFoto", category: "PhotoGalleryTemplateViewController")
 
     var photoGalleryContext: PhotoGalleryContext
@@ -65,13 +67,68 @@ class PhotoGalleryTemplateViewController: UIViewController {
         return photoDataSource.photo(for: asset)
     }
 
-    func thumbnail(for objectId: PhotoIdentifier) -> UIImage? {
-        thumbnail(for: objectId.raw)
+    func configureThumbnail(_ cell: PhotoViewCell, for objectId: NSManagedObjectID) {
+        let asset = fetchResultsController.gallerySnapshot(for: objectId)
+        cell.thumbnail.update(asset, using: photoDataSource.thumbnailLoader) { [weak cell] in
+            cell?.imageView.image = $0
+        }
     }
 
-    func thumbnail(for objectId: NSManagedObjectID) -> UIImage? {
-        guard let asset = fetchResultsController.gallerySnapshot(for: objectId) else { return nil }
-        return photoDataSource.thumbnail(for: asset)
+    func refreshThumbnails(in collectionView: UICollectionView, snapshot: NSDiffableDataSourceSnapshotReference) {
+        for case let cell as PhotoViewCell in collectionView.visibleCells {
+            guard let id = cell.thumbnail.key?.id else { continue }
+            configureThumbnail(cell, for: id.raw)
+        }
+
+        let snapshot = snapshot as NSDiffableDataSourceSnapshot<Int, NSManagedObjectID>
+        let stalePrefetches = prefetchedThumbnails.compactMap { indexPath, entry -> IndexPath? in
+            let (key, _) = entry
+            guard snapshot.indexOfItem(key.id.raw) == indexPath.item,
+                  fetchResultsController.gallerySnapshot(for: key.id.raw).map(GalleryThumbnailKey.init) == key
+            else { return indexPath }
+            return nil
+        }
+        cancelPrefetches(at: stalePrefetches)
+    }
+
+    func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
+        guard let source = collectionView.dataSource as? UICollectionViewDiffableDataSource<Int, NSManagedObjectID> else { return }
+        for indexPath in indexPaths {
+            guard prefetchedThumbnails[indexPath] == nil,
+                  let id = source.itemIdentifier(for: indexPath),
+                  let asset = fetchResultsController.gallerySnapshot(for: id)
+            else { continue }
+            let key = GalleryThumbnailKey(asset)
+            if let request = photoDataSource.thumbnailLoader.request(asset, completion: { [weak self] _ in
+                guard self?.prefetchedThumbnails[indexPath]?.0 == key else { return }
+                self?.prefetchedThumbnails.removeValue(forKey: indexPath)
+            }) {
+                prefetchedThumbnails[indexPath] = (key, request)
+            }
+        }
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        cancelPrefetches(at: Array(prefetchedThumbnails.keys))
+    }
+
+    func collectionView(_ collectionView: UICollectionView, cancelPrefetchingForItemsAt indexPaths: [IndexPath]) {
+        cancelPrefetches(at: indexPaths)
+    }
+
+    private func cancelPrefetches(at indexPaths: [IndexPath]) {
+        for indexPath in indexPaths {
+            prefetchedThumbnails.removeValue(forKey: indexPath)?.1.cancel()
+        }
+    }
+
+    func thumbnailDidBecomeVisible(_ cell: UICollectionViewCell, at indexPath: IndexPath, in collectionView: UICollectionView) {
+        guard let cell = cell as? PhotoViewCell,
+              let source = collectionView.dataSource as? UICollectionViewDiffableDataSource<Int, NSManagedObjectID>,
+              let id = source.itemIdentifier(for: indexPath) else { return }
+        configureThumbnail(cell, for: id)
+        cancelPrefetches(at: [indexPath])
     }
 
     func photoID(at indexPath: IndexPath) -> PhotoIdentifier? {

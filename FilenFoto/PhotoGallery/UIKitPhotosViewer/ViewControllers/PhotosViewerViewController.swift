@@ -40,6 +40,7 @@ class PhotosViewerViewController: PhotoGalleryTemplateViewController {
         collectionView = UICollectionView(frame: self.view.bounds, collectionViewLayout: layout)
         collectionView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         collectionView.delegate = self
+        collectionView.prefetchDataSource = self
         collectionView.register(PhotoViewCell.self, forCellWithReuseIdentifier: "PhotoCell")
         collectionView.contentInset.top = 70
         
@@ -59,11 +60,10 @@ class PhotosViewerViewController: PhotoGalleryTemplateViewController {
         animationController = PhotoHeroAnimationController()
         self.navigationController?.delegate = animationController
         
-        self.diffableDataSource = UICollectionViewDiffableDataSource<Int, NSManagedObjectID> (collectionView: self.collectionView) { collectionView, indexPath, itemIdentifier in
+        self.diffableDataSource = UICollectionViewDiffableDataSource<Int, NSManagedObjectID> (collectionView: self.collectionView) { [weak self] collectionView, indexPath, itemIdentifier in
             let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "PhotoCell", for: indexPath) as! PhotoViewCell
             
-            let photo = self.thumbnail(for: itemIdentifier)
-            cell.configure(with: photo ?? UIImage())
+            self?.configureThumbnail(cell, for: itemIdentifier)
             
             return cell
         }

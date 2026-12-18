@@ -43,7 +43,7 @@ struct GalleryAssetSnapshot: Sendable {
 
 @MainActor
 protocol PhotoDataSourceProtocol {
-    func thumbnail(for asset: GalleryAssetSnapshot) -> UIImage?
+    var thumbnailLoader: GalleryThumbnailLoader { get }
     func photo(for asset: GalleryAssetSnapshot) -> FFDisplayableImage?
     func fetchRequestController() -> NSFetchedResultsController<FotoAsset>
 }

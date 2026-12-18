@@ -33,6 +33,7 @@ class PhotoPageViewController: PagedPhotoDetailViewController {
 
         collectionView = UICollectionView(frame: self.view.frame, collectionViewLayout: layout)
         collectionView.delegate = self
+        collectionView.prefetchDataSource = self
         collectionView.decelerationRate = .fast
         collectionView.showsHorizontalScrollIndicator = false
         collectionView.register(TinyPhotoViewCell.self, forCellWithReuseIdentifier: "TinyPhotoCell")
@@ -77,17 +78,25 @@ class PhotoPageViewController: PagedPhotoDetailViewController {
             self.scrollScrubberToSelectedPhoto(animated: false)
         }
 
-        fetchResultsController.delegate = self
-        diffableDataSource = .init(collectionView: collectionView) { collectionView, indexPath, itemIdentifier in
+        diffableDataSource = .init(collectionView: collectionView) { [weak self] collectionView, indexPath, itemIdentifier in
             let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "TinyPhotoCell", for: indexPath) as! TinyPhotoViewCell
 
-            let photo = self.thumbnail(for: itemIdentifier)
-            cell.configure(with: photo ?? UIImage())
+            self?.configureThumbnail(cell, for: itemIdentifier)
 
             return cell
         }
         collectionView.dataSource = self.diffableDataSource
         try? fetchResultsController.performFetch()
+    }
+
+    override func controller(
+        _ controller: NSFetchedResultsController<any NSFetchRequestResult>,
+        didChangeContentWith snapshot: NSDiffableDataSourceSnapshotReference
+    ) {
+        super.controller(controller, didChangeContentWith: snapshot)
+        guard let diffableDataSource else { return }
+        refreshThumbnails(in: collectionView, snapshot: snapshot)
+        diffableDataSource.apply(snapshot as NSDiffableDataSourceSnapshot<Int, NSManagedObjectID>)
     }
 
     override func viewDidLayoutSubviews() {
