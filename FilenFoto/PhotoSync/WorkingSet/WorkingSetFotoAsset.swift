@@ -18,10 +18,24 @@ enum WorkingAssetState {
     case alreadySynced
 }
 
+struct WorkingSetIO {
+    var requestStarted: () -> Void = {}
+    var cacheOut: (FFObjectID<RemoteResource>, URL) async -> Bool = {
+        await FFResourceCacheManager.shared.cacheOut(from: $0, to: $1)
+    }
+    var insert: (FFObjectID<RemoteResource>, URL) async throws -> Void = {
+        try await FFResourceCacheManager.shared.insert(remoteResourceId: $0, fileUrl: $1)
+    }
+    var download: (ReadOnlyNSManagedObject<RemoteResource>, URL, Bool) async throws -> Void
+    var cancel: (ReadOnlyNSManagedObject<RemoteResource>) throws -> Void
+}
+
 actor WorkingSetFotoAsset {
+    private let io: WorkingSetIO
+    private let manager: FFCoreDataManager
     nonisolated let asset: ReadOnlyNSManagedObject<FotoAsset>
-    let workingSetRootFolder: URL
-    let assetManager: FFResourceManager = .init()
+    nonisolated let workingSetRootFolder: URL
+    let assetManager: FFResourceManager
     let logger: Logger
 
     private var resourceState: WorkingAssetState = .unknown
@@ -30,8 +44,13 @@ actor WorkingSetFotoAsset {
         ThumbnailProvider.shared.thumbnail(for: asset)
     }
     
-    init(asset: FFObjectID<FotoAsset>) {
-        guard let asset = asset.getReadOnlyObject() else {
+    init(asset: FFObjectID<FotoAsset>, manager: FFCoreDataManager = .shared,
+         directory: URL = FileManager.workingSetDirectory, io: WorkingSetIO? = nil) {
+        let assetManager = FFResourceManager()
+        self.assetManager = assetManager
+        self.manager = manager
+        self.io = io ?? WorkingSetIO(download: assetManager.filenDownload, cancel: assetManager.cancelDownload)
+        guard let asset = asset.getReadOnlyObject(manager: manager) else {
             fatalError("Tried making a WorkingSetFotoAsset with a nil asset")
         }
         
@@ -40,7 +59,7 @@ actor WorkingSetFotoAsset {
         }
         
         self.asset = asset
-        self.workingSetRootFolder = FileManager.workingSetDirectory.appendingPathComponent(asset.uuid!.uuidString, conformingTo: .folder)
+        self.workingSetRootFolder = directory.appendingPathComponent(asset.uuid!.uuidString, conformingTo: .folder)
         self.logger = .init(subsystem: "com.github.hunterhan.FilenFoto", category: "WorkingSetFotoAsset")
     }
     
@@ -67,6 +86,7 @@ actor WorkingSetFotoAsset {
     }
     
     func resource(for resourceType: PHAssetResourceType, cancellable: Bool = false) async throws -> URL {
+        io.requestStarted()
         try? FileManager.default.createDirectory(at: workingSetRootFolder, withIntermediateDirectories: true)
 
         let remoteResource = asset.remoteResourcesArray.first {
@@ -88,11 +108,11 @@ actor WorkingSetFotoAsset {
             return fileUrl
         }
         
-        if await FFResourceCacheManager.shared.cacheOut(from: typedID(remoteResource), to: fileUrl) {
+        if await io.cacheOut(typedID(remoteResource), fileUrl) {
             return fileUrl
         }
         
-        try await assetManager.filenDownload(resource: ReadOnlyNSManagedObject(remoteResource), toLocalFolder: workingSetRootFolder, cancellable: cancellable)
+        try await io.download(ReadOnlyNSManagedObject(remoteResource, manager: manager), workingSetRootFolder, cancellable)
         await cache(remoteResource)
 
         return fileUrl
@@ -107,7 +127,7 @@ actor WorkingSetFotoAsset {
         }
         
         do {
-            try await FFResourceCacheManager.shared.insert(remoteResourceId: typedID(remoteResource), fileUrl: fileURL)
+            try await io.insert(typedID(remoteResource), fileURL)
         } catch {
             logger.error("Failed to insert remote resource into cache or failed to cancel download: \(error)")
         }
@@ -116,7 +136,7 @@ actor WorkingSetFotoAsset {
     deinit {
         // Clean working directory just in case a session before exited abnormally
         for remoteResource in asset.remoteResourcesArray {
-            try? assetManager.cancelDownload(resource: ReadOnlyNSManagedObject(remoteResource))
+            try? io.cancel(ReadOnlyNSManagedObject(remoteResource, manager: manager))
         }
         
         try? FileManager.default.clearDirectoryContents(at: workingSetRootFolder)
