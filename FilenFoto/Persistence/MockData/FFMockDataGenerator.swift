@@ -11,9 +11,9 @@ import Photos
 
 #if DEBUG
 class FFMockDataGenerator {
-    private static func generateFotoAsset(manager: FFCoreDataManager) -> FotoAsset {
+    private static func generateFotoAsset(manager: FFCoreDataManager) throws -> FFObjectID<FotoAsset> {
         let localIdentifier = UUID().uuidString
-        return manager.insert(localIdentifier: localIdentifier) { fotoAsset in
+        return try manager.insert(localIdentifier: localIdentifier) { fotoAsset in
             fotoAsset.uuid = UUID()
             fotoAsset.localUuid = localIdentifier
             fotoAsset.dateCreated = .now
@@ -28,7 +28,11 @@ class FFMockDataGenerator {
     @MainActor
     static func generateWorkingSetFotoAsset() -> WorkingSetFotoAsset {
         let dependencies = AppDependencies.preview()
-        return dependencies.workingSet.requestWorkingSet(for: generateFotoAsset(manager: dependencies.persistence))
+        do {
+            return try dependencies.workingSet.requestWorkingSet(for: generateFotoAsset(manager: dependencies.persistence))
+        } catch {
+            fatalError("Unable to seed preview photo: \(error)")
+        }
     }
 }
 #endif

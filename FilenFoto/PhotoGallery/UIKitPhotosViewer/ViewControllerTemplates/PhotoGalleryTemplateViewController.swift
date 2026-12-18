@@ -61,49 +61,31 @@ class PhotoGalleryTemplateViewController: UIViewController {
     }
     
     func photo(for objectId: PhotoIdentifier) -> FFDisplayableImage? {
-        guard let fotoAsset = fotoAsset(for: objectId) else {
-            return nil
-        }
-        
-        return photoDataSource.photo(for: fotoAsset)
-    }
-    
-    func thumbnail(at indexPath: IndexPath) -> UIImage? {
-        photoDataSource.thumbnail(for: fotoAsset(at: indexPath))
-    }
-    
-    func thumbnail(for objectId: PhotoIdentifier) -> UIImage? {
-        guard let fotoAsset = fotoAsset(for: objectId) else {
-            return nil
-        }
-        
-        return photoDataSource.thumbnail(for: fotoAsset)
+        guard let asset = fetchResultsController.gallerySnapshot(for: objectId.raw) else { return nil }
+        return photoDataSource.photo(for: asset)
     }
 
-    func fotoAsset(for objectId: PhotoIdentifier) -> ReadOnlyNSManagedObject<FotoAsset>? {
-        guard let fotoAsset = fetchResultsController.managedObjectContext.object(with: objectId.raw) as? FotoAsset else {
-            return nil
-        }
-        
-        return photoDataSource.readOnlyAsset(fotoAsset)
+    func thumbnail(for objectId: PhotoIdentifier) -> UIImage? {
+        thumbnail(for: objectId.raw)
     }
-    
-    func fotoAsset(at indexPath: IndexPath) -> ReadOnlyNSManagedObject<FotoAsset> {
-        photoDataSource.readOnlyAsset(fetchResultsController.object(at: indexPath))
+
+    func thumbnail(for objectId: NSManagedObjectID) -> UIImage? {
+        guard let asset = fetchResultsController.gallerySnapshot(for: objectId) else { return nil }
+        return photoDataSource.thumbnail(for: asset)
     }
-    
-    func fotoAsset(at index: Int) -> ReadOnlyNSManagedObject<FotoAsset> {
-        photoDataSource.readOnlyAsset(fetchResultsController.object(at: IndexPath(row: index, section: 0)))
+
+    func photoID(at indexPath: IndexPath) -> PhotoIdentifier? {
+        guard indexPath.section == 0, (0..<countOfPhotos).contains(indexPath.item) else { return nil }
+        let asset = fetchResultsController.object(at: indexPath)
+        guard !asset.isDeleted, !asset.objectID.isTemporaryID else { return nil }
+        return typedID(asset)
     }
-    
+
     func indexPath(for objectId: PhotoIdentifier) -> IndexPath? {
-        guard let object = fotoAsset(for: objectId) else {
-            return nil
-        }
-        
-        return fetchResultsController.indexPath(forObject: object.underlyingObject)
+        guard let asset = fetchResultsController.existingAsset(for: objectId.raw) else { return nil }
+        return fetchResultsController.indexPath(forObject: asset)
     }
-    
+
     var selectedIndexPath: IndexPath? {
         guard let selectedPhotoId = photoGalleryContext.selectedPhotoId else {
             return nil
@@ -120,7 +102,7 @@ class PhotoGalleryTemplateViewController: UIViewController {
             return
         }
         
-        localSelectedPhotoId = typedID(fetchResultsController.object(at: IndexPath(row: index, section: 0)))
+        localSelectedPhotoId = photoID(at: IndexPath(row: index, section: 0))
     }
     
     /// Sets the local selected photo without committing it to the context.
@@ -136,5 +118,20 @@ class PhotoGalleryTemplateViewController: UIViewController {
             photoGalleryContext.selectedPhotoId = localPhotoId
             localSelectedPhotoId = nil
         }
+    }
+}
+
+@MainActor
+extension NSFetchedResultsController where ResultType == FotoAsset {
+    fileprivate func existingAsset(for id: NSManagedObjectID) -> FotoAsset? {
+        guard !id.isTemporaryID,
+              let asset = try? managedObjectContext.existingObject(with: id) as? FotoAsset,
+              !asset.isDeleted else { return nil }
+        return asset
+    }
+
+    func gallerySnapshot(for id: NSManagedObjectID) -> GalleryAssetSnapshot? {
+        guard let asset = existingAsset(for: id) else { return nil }
+        return GalleryAssetSnapshot(asset)
     }
 }

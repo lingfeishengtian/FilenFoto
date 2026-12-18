@@ -32,10 +32,6 @@ final class FFWorkingSet {
     
     private let lock = OSAllocatedUnfairLock()
     
-    func requestWorkingSet(for asset: FotoAsset) -> WorkingSetFotoAsset {
-        requestWorkingSet(for: typedID(asset))
-    }
-
     func requestWorkingSet(for typedObjectId: FFObjectID<FotoAsset>) -> WorkingSetFotoAsset {
         let assetObjectId = typedObjectId.raw
         

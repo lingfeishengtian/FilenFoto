@@ -69,7 +69,8 @@ struct AppDependenciesTests {
         #expect(controller.fetchedObjects?.count == 1)
         let fetched = try #require(controller.fetchedObjects?.first)
         #expect(fetched.objectID == asset.objectID)
-        let photo = try #require(dependencies.photoDataSource.photo(for: dependencies.photoDataSource.readOnlyAsset(fetched)))
+        let snapshot = try #require(GalleryAssetSnapshot(fetched))
+        let photo = try #require(dependencies.photoDataSource.photo(for: snapshot))
         return photo.workingAsset
     }
 }

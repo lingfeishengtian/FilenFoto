@@ -48,7 +48,7 @@ struct AppDependencies {
         )
         syncController = PhotoSyncController(manager: persistence, workingSet: workingSet, providers: providers, session: session)
         photoDataSource = PhotoDataSource(
-            manager: persistence, managedObjectContext: persistence.mainContext,
+            managedObjectContext: persistence.mainContext,
             workingSet: workingSet, thumbnailProvider: providers.thumbnail
         )
     }
