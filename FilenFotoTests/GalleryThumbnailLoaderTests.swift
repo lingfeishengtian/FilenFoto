@@ -107,7 +107,7 @@ struct GalleryThumbnailLoaderTests {
         queue.isSuspended = true
         let loader = GalleryThumbnailLoader(queue: queue) { _ in UIImage() }
         let binding = GalleryThumbnailBinding()
-        await withCheckedContinuation { continuation in
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             var completions = 0
             // Keep both old reads alive so their completions exercise the stale bindings.
             var olderRequests: [GalleryThumbnailRequest?] = []
