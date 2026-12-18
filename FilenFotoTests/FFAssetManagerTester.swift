@@ -116,7 +116,7 @@ struct FFAssetManagerTester {
         try? FileManager.default.createDirectory(at: workingDirectory, withIntermediateDirectories: true, attributes: nil)
 
         do {
-            _ = try await assetsManager.fetchAssets(for: insertedFotoAsset, from: testAsset, writeTo: workingDirectory)
+            _ = try await assetsManager.fetchAssets(for: insertedFotoAsset, from: PhotoSource(testAsset), writeTo: workingDirectory)
         } catch {
             #expect(Bool(false), "\(error)")
         }

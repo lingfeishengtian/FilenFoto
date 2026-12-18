@@ -11,13 +11,6 @@ import Photos.PHAssetResource
 import os
 
 
-enum WorkingAssetState {
-    case unknown
-    case needsSync
-    case needsDownloadFromCloud
-    case alreadySynced
-}
-
 struct WorkingResource {
     let id: FFObjectID<RemoteResource>
     let uuid: UUID
@@ -76,13 +69,7 @@ actor WorkingSetFotoAsset {
         let task = Task {
             defer { retrieval = nil }
             for transfer in pending { await transfer.value }
-            let state = try await assetManager.fetchAssets(for: assetID, from: iosAsset, writeTo: workingSetRootFolder)
-            guard try manager.backgroundRead(assetID, { $0.countOfRemoteResources > 0 }) else {
-                throw FilenFotoError.missingResources
-            }
-            if state == .needsSync {
-                try await assetManager.syncResources(in: workingSetRootFolder, for: assetID)
-            }
+            try await assetManager.synchronize(assetID, from: PhotoSource(iosAsset), in: workingSetRootFolder)
         }
         retrieval = task
         try await task.value
