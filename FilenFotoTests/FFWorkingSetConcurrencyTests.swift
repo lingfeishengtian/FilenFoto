@@ -7,7 +7,7 @@ import os
 
 @testable import FilenFoto
 
-private enum TransferFailure: Error { case interrupted, timeout }
+private enum TransferFailure: Error, Equatable { case interrupted, timeout }
 
 /// One-shot countdown. A timeout releases every waiter, including cancelled callers.
 private final class Countdown: @unchecked Sendable {
@@ -101,8 +101,19 @@ private actor Transfers {
     }
 }
 
-// Finish the last caller's synchronous file check before allowing the writer to proceed.
+// Let a request reach its first suspension point after its signal fires.
 private func reachedSuspension(_ working: isolated WorkingSetFotoAsset) {}
+
+// The signal and the write request both run on the working set actor. The test
+// can reach that actor again only after the request has entered the write gate.
+private func requestWrite(
+    on working: isolated WorkingSetFotoAsset,
+    requested: Countdown,
+    operation: @Sendable @escaping (URL) async throws -> Void
+) async throws {
+    requested.arrive()
+    try await working.withCoordinatedWrite(operation)
+}
 
 @MainActor
 @Suite(.serialized)
@@ -124,8 +135,7 @@ struct FFWorkingSetConcurrencyTests {
             resource.parentAsset = asset
         }
         try context.save()
-        let assetManager = FFResourceManager(manager: store.manager, session: PhotoContext())
-        let working = WorkingSetFotoAsset(asset: typedID(asset), assetManager: assetManager,
+        let working = WorkingSetFotoAsset(asset: typedID(asset), manager: store.manager,
             directory: store.directory, io: transfers.io)
         let path = working.workingSetRootFolder.appending(path: photoID.uuidString)
         try await body(working, path)
@@ -209,6 +219,68 @@ struct FFWorkingSetConcurrencyTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func coordinatedWriteDrainsAndReleasesTransfers(writeFails: Bool) async throws {
+        let transfers = Transfers(callers: 2)
+        try await withAsset(transfers) { working, path in
+            let writeRequested = Countdown()
+            let duplicateRequested = Countdown()
+            let writeEntered = Countdown()
+            let releaseWrite = Countdown()
+            defer {
+                transfers.release.arrive()
+                releaseWrite.arrive()
+            }
+
+            let previousRead = Task { try await working.resource(for: .photo) }
+            try await transfers.started.wait()
+            let write = Task {
+                try await requestWrite(on: working, requested: writeRequested) { directory in
+                    writeEntered.arrive()
+                    #expect(directory.path == path.deletingLastPathComponent().path)
+                    #expect(try Data(contentsOf: path) == Transfers.contents)
+                    try await releaseWrite.wait()
+                    if writeFails { throw TransferFailure.interrupted }
+                }
+            }
+            try await writeRequested.wait()
+            await reachedSuspension(working)
+
+            let duplicate = Task {
+                try await requestWrite(on: working, requested: duplicateRequested) { _ in
+                    Issue.record("Expected the concurrent write to share the active result")
+                }
+            }
+            let waitingRead = Task { try await working.resource(for: .video) }
+            try await duplicateRequested.wait()
+            try await transfers.requests.wait()
+            await reachedSuspension(working)
+            #expect(await transfers.downloads == 1)
+
+            transfers.release.arrive()
+            try await writeEntered.wait()
+            #expect(try await previousRead.value == path)
+            #expect(await transfers.downloads == 1)
+            releaseWrite.arrive()
+
+            for task in [write, duplicate] {
+                let result = await task.result
+                if writeFails {
+                    #expect(throws: TransferFailure.interrupted) { try result.get() }
+                } else {
+                    try result.get()
+                }
+            }
+            let video = try await waitingRead.value
+            #expect(try Data(contentsOf: video) == Transfers.contents)
+            #expect(await transfers.downloads == 2)
+
+            let nextWrite = Countdown()
+            try await working.withCoordinatedWrite { _ in nextWrite.arrive() }
+            try await nextWrite.wait()
+        }
+    }
+
     @Test func retiringInstanceCannotDeleteReplacementFiles() throws {
         let store = try CoreDataTestStore()
         defer { try? store.close() }
@@ -225,19 +297,18 @@ struct FFWorkingSetConcurrencyTests {
 
         let id = typedID(asset)
         let transfers = Transfers()
-        let assetManager = FFResourceManager(manager: store.manager, session: PhotoContext())
         var replacement: WorkingSetFotoAsset?
         var oldIO = transfers.io
         // The last strong reference is gone, so a new caller can create another
         // instance for this ID while the old one is cleaning up its files.
         oldIO.willRetire = {
-            let next = WorkingSetFotoAsset(asset: id, assetManager: assetManager,
+            let next = WorkingSetFotoAsset(asset: id, manager: store.manager,
                 directory: store.directory, io: transfers.io)
             replacement = next
             try FileManager.default.createDirectory(at: next.workingSetRootFolder, withIntermediateDirectories: true)
             try Transfers.contents.write(to: next.workingSetRootFolder.appending(path: "replacement"))
         }
-        var original: WorkingSetFotoAsset? = WorkingSetFotoAsset(asset: id, assetManager: assetManager,
+        var original: WorkingSetFotoAsset? = WorkingSetFotoAsset(asset: id, manager: store.manager,
             directory: store.directory, io: oldIO)
         weak var retiring = original
         original = nil
