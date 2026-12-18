@@ -1,0 +1,62 @@
+name: Regression tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: regression-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    name: Rust unit tests
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: Run offline cancellation tests
+        working-directory: filen-swift
+        run: cargo test --locked --lib
+
+  ios:
+    name: Swift unit tests
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+          persist-credentials: false
+      # Run inside the crate so rustup reads its pinned nightly toolchain.
+      - name: Install iOS targets
+        working-directory: filen-swift
+        run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+      - name: Build the Filen XCFramework
+        run: bash filen-swift/build-rust.sh --rust-dir filen-swift --rust-crate-name filen-swift
+      - name: Run offline Swift tests
+        run: |
+          xcodebuild test \
+            -project FilenFoto.xcodeproj -scheme FilenFoto \
+            -destination 'platform=iOS Simulator,name=iPhone 17,OS=26.5' \
+            -only-testing:FilenFotoTests -parallel-testing-enabled NO \
+            -resultBundlePath "$RUNNER_TEMP/FilenFoto.xcresult" \
+            SWIFT_INCLUDE_PATHS="$GITHUB_WORKSPACE/filen-swift/target/ios/libfilen_swift.xcframework/ios-arm64-simulator/Headers/filen-swift"
+      - name: Save Xcode test results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: FilenFoto-xcresult
+          path: ${{ runner.temp }}/FilenFoto.xcresult
+          if-no-files-found: ignore
+          retention-days: 7
