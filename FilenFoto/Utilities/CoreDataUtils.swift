@@ -11,8 +11,8 @@ import CoreData
 struct FFObjectID<T: NSManagedObject>: Hashable {
     let raw: NSManagedObjectID
     
-    func getReadOnlyObject() -> ReadOnlyNSManagedObject<T>? {
-        FFCoreDataManager.shared.readOnly(from: self)
+    func getReadOnlyObject(manager: FFCoreDataManager = .shared) -> ReadOnlyNSManagedObject<T>? {
+        manager.readOnly(from: self)
     }
 }
 
@@ -21,12 +21,16 @@ public struct ReadOnlyNSManagedObject<RawNSManagedObject: NSManagedObject> {
     private let object: RawNSManagedObject
     
     public init(_ object: RawNSManagedObject) {
+        self.init(object, manager: .shared)
+    }
+
+    init(_ object: RawNSManagedObject, manager: FFCoreDataManager) {
         #if DEBUG
         let isPreview = ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1"
 
         if !isPreview {
             assert(!object.objectID.isTemporaryID)
-            assert(FFCoreDataManager.shared.validateIsInBackgroundContext(object: object) || FFCoreDataManager.shared.validateIsInMainContext(object: object))
+            assert(manager.validateIsInBackgroundContext(object: object) || manager.validateIsInMainContext(object: object))
         }
         #endif
         self.object = object
@@ -54,9 +58,10 @@ func typedID<T: NSManagedObject>(_ object: ReadOnlyNSManagedObject<T>) -> FFObje
 
 func withTemporaryManagedObjectContext<T: NSManagedObject, R>(
     _ objectID: FFObjectID<T>,
+    manager: FFCoreDataManager = .shared,
     _ body: (T, NSManagedObjectContext) async throws -> R
 ) async throws -> R {
-    let temporaryBackgroundContext = FFCoreDataManager.shared.newChildContext()
+    let temporaryBackgroundContext = manager.newChildContext()
     let object = temporaryBackgroundContext.object(with: objectID.raw) as? T
     
     guard let object else {
@@ -66,16 +71,17 @@ func withTemporaryManagedObjectContext<T: NSManagedObject, R>(
     let returnValue = try await body(object, temporaryBackgroundContext)
     
     try temporaryBackgroundContext.save()
-    await FFCoreDataManager.shared.saveContextIfNeeded()
+    await manager.saveContextIfNeeded()
     
     return returnValue
 }
 
 func withTemporaryManagedObjectContext<T: NSManagedObject, R>(
     _ objectID: FFObjectID<T>,
+    manager: FFCoreDataManager = .shared,
     _ body: (T) async throws -> R
 ) async throws -> R {
-    return try await withTemporaryManagedObjectContext(objectID) { object, _ in
+    return try await withTemporaryManagedObjectContext(objectID, manager: manager) { object, _ in
         return try await body(object)
     }
 }
