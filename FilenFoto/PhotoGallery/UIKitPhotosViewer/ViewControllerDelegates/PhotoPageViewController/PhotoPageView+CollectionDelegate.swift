@@ -37,7 +37,7 @@ extension PhotoPageViewController: UICollectionViewDelegate {
         setSelectedPhotoIndex(Int(index))
 
         // We don't want to update this collection, so rather we manually set the states necessary internally
-        super.willUpdateSelectedPhotoId(typedID(fotoAsset(at: Int(index))))
+        super.willUpdateSelectedPhotoId(photoID(at: IndexPath(item: Int(index), section: 0)))
         resetSwiftUIViews()
     }
 }

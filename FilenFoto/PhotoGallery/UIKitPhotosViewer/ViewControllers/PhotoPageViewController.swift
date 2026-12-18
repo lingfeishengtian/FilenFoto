@@ -81,7 +81,7 @@ class PhotoPageViewController: PagedPhotoDetailViewController {
         diffableDataSource = .init(collectionView: collectionView) { collectionView, indexPath, itemIdentifier in
             let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "TinyPhotoCell", for: indexPath) as! TinyPhotoViewCell
 
-            let photo = self.thumbnail(at: indexPath)
+            let photo = self.thumbnail(for: itemIdentifier)
             cell.configure(with: photo ?? UIImage())
 
             return cell

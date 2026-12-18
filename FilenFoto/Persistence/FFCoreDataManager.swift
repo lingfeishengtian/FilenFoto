@@ -54,65 +54,50 @@ actor FFCoreDataManager {
         backgroundContext = writer
     }
     
-    nonisolated func findFotoAsset(for localUuid: String) -> FotoAsset? {
-        do {
-            return try backgroundContext.performAndWait {
-                let fetchRequest = FotoAsset.fetchRequest()
-                fetchRequest.predicate = NSPredicate(format: "localUuid == %@", localUuid)
-                fetchRequest.fetchLimit = 1
-                
-                let results = try backgroundContext.fetch(fetchRequest)
-                return results.first
-            }
-        } catch {
-            logger.error("Error checking for existing UUID: \(error)")
-            return nil
+    nonisolated func findFotoAsset(for localUuid: String) throws -> FFObjectID<FotoAsset>? {
+        try backgroundContext.performAndWait {
+            try lookupOnWriter(localUuid)
         }
     }
-    
-    nonisolated func validateIsInBackgroundContext(object: NSManagedObject) -> Bool {
-        object.managedObjectContext === backgroundContext
+
+    private nonisolated func lookupOnWriter(_ localUuid: String) throws -> FFObjectID<FotoAsset>? {
+        let request = FotoAsset.fetchRequest()
+        request.predicate = NSPredicate(format: "localUuid == %@", localUuid)
+        request.fetchLimit = 1
+        guard let asset = try backgroundContext.fetch(request).first else { return nil }
+        guard !asset.objectID.isTemporaryID else { throw FilenFotoError.coreDataContext }
+        return typedID(asset)
     }
-    
-    nonisolated func validateIsInMainContext(object: NSManagedObject) -> Bool {
-        object.managedObjectContext === persistentContainer.viewContext
-    }
-    
-    nonisolated func insert(for phAsset: PHAsset) -> FotoAsset {
-        insert(localIdentifier: phAsset.localIdentifier) { dbAsset in
+
+    nonisolated func insert(for phAsset: PHAsset) throws -> FFObjectID<FotoAsset> {
+        try insert(localIdentifier: phAsset.localIdentifier) { dbAsset in
             FFCoreDataManager.set(filenFoto: dbAsset, for: phAsset)
         }
     }
 
     nonisolated func insert(
         localIdentifier: String,
-        afterMiss: (() -> Void)? = nil,
+        afterMiss: (() throws -> Void)? = nil,
         configure: (FotoAsset) -> Void
-    ) -> FotoAsset {
+    ) throws -> FFObjectID<FotoAsset> {
         // A test can inject a competing insertion before the atomic lookup and creation.
-        if let afterMiss, findFotoAsset(for: localIdentifier) == nil {
-            afterMiss()
+        if let afterMiss, try findFotoAsset(for: localIdentifier) == nil {
+            try afterMiss()
         }
-        return backgroundContext.performAndWait { [self] in
-            if let existing = findFotoAsset(for: localIdentifier) {
-                return existing
-            }
-            let newFotoAsset = FotoAsset(context: backgroundContext)
-            configure(newFotoAsset)
-            
-            backgroundContext.insert(newFotoAsset)
-            
+        return try backgroundContext.performAndWait {
+            if let existing = try lookupOnWriter(localIdentifier) { return existing }
+            let asset = FotoAsset(context: backgroundContext)
+            configure(asset)
             do {
                 try backgroundContext.save()
+                return typedID(asset)
             } catch {
-                assert(false)
-                logger.error("\(error)")
+                backgroundContext.delete(asset)
+                throw error
             }
-            
-            return newFotoAsset
         }
     }
-    
+
     @MainActor
     var mainContext: NSManagedObjectContext {
         persistentContainer.viewContext
@@ -139,7 +124,7 @@ actor FFCoreDataManager {
     }
 
     /// Read an existing object's values on its owning queue. Return only IDs or snapshots.
-    nonisolated func backgroundRead<T: NSManagedObject, R>(
+    nonisolated func backgroundRead<T: NSManagedObject, R: Sendable>(
         _ id: FFObjectID<T>, _ body: (T) throws -> R
     ) throws -> R {
         try backgroundContext.performAndWait {
@@ -166,13 +151,5 @@ actor FFCoreDataManager {
         childContext.parent = backgroundContext
         
         return childContext
-    }
-    
-    nonisolated func readOnly<T: NSManagedObject>(from objectId: FFObjectID<T>) -> ReadOnlyNSManagedObject<T>? {
-        backgroundContext.performAndWait {
-            guard let object = try? backgroundContext.existingObject(with: objectId.raw) as? T,
-                  !object.isDeleted else { return nil }
-            return .init(object, manager: self)
-        }
     }
 }
