@@ -58,11 +58,12 @@ struct FFAssetManagerTester {
     }
     
     @Test func testWorkingSet() async throws {
-        let insertedFotoAsset = try dependencies.persistence.insert(for: testLivePhotoAsset)
+        let asset = testLivePhotoAsset
+        let insertedFotoAsset = try dependencies.persistence.insert(for: asset)
         await dependencies.persistence.saveContextIfNeeded()
 
         let workingAsset = dependencies.workingSet.requestWorkingSet(for: insertedFotoAsset)
-        try await workingAsset.retrieveResources(withSupportingPHAsset: testLivePhotoAsset)
+        try await dependencies.resourceManager.synchronize(workingAsset, from: asset)
 
         let (folder, resources) = try dependencies.persistence.backgroundRead(insertedFotoAsset) { asset in
             (try #require(asset.filenResourceFolderUuid), try asset.remoteResourcesArray.map { resource in try #require(resource.filenUuid) })
