@@ -22,6 +22,16 @@ class ChildPageTemplateViewController: PhotoGalleryTemplateViewController {
         super.init(photoGalleryContext: photoGalleryContext)
     }
     
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        refreshThumbnail()
+    }
+
+    func refreshThumbnail() {
+        let asset = fetchResultsController.gallerySnapshot(for: imageId.raw)
+        image.updateThumbnail(asset, using: photoDataSource.thumbnailLoader)
+    }
+
     var pagingViewController: PagedPhotoDetailViewController {
         if let parent = self.parent?.parent as? PagedPhotoDetailViewController {
             return parent

@@ -12,6 +12,14 @@ struct PhotoDataSource: PhotoDataSourceProtocol {
     let managedObjectContext: NSManagedObjectContext
     let workingSet: FFWorkingSet
     let thumbnailProvider: ThumbnailProvider
+    let thumbnailLoader: GalleryThumbnailLoader
+
+    init(managedObjectContext: NSManagedObjectContext, workingSet: FFWorkingSet, thumbnailProvider: ThumbnailProvider) {
+        self.managedObjectContext = managedObjectContext
+        self.workingSet = workingSet
+        self.thumbnailProvider = thumbnailProvider
+        self.thumbnailLoader = GalleryThumbnailLoader { thumbnailProvider.thumbnail(for: $0) }
+    }
 
     func fetchRequestController() -> NSFetchedResultsController<FotoAsset> {
         let fetchRequest = FotoAsset.fetchRequest()
@@ -24,13 +32,10 @@ struct PhotoDataSource: PhotoDataSourceProtocol {
         return controller
     }
 
-    func thumbnail(for asset: GalleryAssetSnapshot) -> UIImage? {
-        thumbnailProvider.thumbnail(for: asset)
-    }
-
     func photo(for asset: GalleryAssetSnapshot) -> FFDisplayableImage? {
         let workingSetFotoAsset = workingSet.requestWorkingSet(for: asset.id)
-        let displayableImage = FFImage(workingAsset: workingSetFotoAsset, thumbnail: thumbnail(for: asset))
+        let displayableImage = FFImage(workingAsset: workingSetFotoAsset)
+        displayableImage.updateThumbnail(asset, using: thumbnailLoader)
         return displayableImage
     }
 }

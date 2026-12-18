@@ -9,6 +9,14 @@ import Foundation
 import UIKit
 
 extension PhotoPageViewController: UICollectionViewDelegate {
+    func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+        thumbnailDidBecomeVisible(cell, at: indexPath, in: collectionView)
+    }
+
+    func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+        (cell as? PhotoViewCell)?.resetThumbnail()
+    }
+
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
 
         let page = Int(scrollView.contentOffset.x / scrollView.frame.size.width)

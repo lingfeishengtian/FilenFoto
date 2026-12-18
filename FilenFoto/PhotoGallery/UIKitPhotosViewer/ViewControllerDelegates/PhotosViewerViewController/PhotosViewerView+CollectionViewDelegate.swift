@@ -9,6 +9,14 @@ import Foundation
 import UIKit
 
 extension PhotosViewerViewController: UICollectionViewDelegate {
+    func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+        thumbnailDidBecomeVisible(cell, at: indexPath, in: collectionView)
+    }
+
+    func collectionView(_ collectionView: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
+        (cell as? PhotoViewCell)?.resetThumbnail()
+    }
+
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         setSelectedPhotoIndex(indexPath.item)
         

@@ -5,14 +5,11 @@
 //  Created by Hunter Han on 8/23/25.
 //
 
-@preconcurrency import Accelerate
-import Accelerate
-import CoreGraphics
-import Foundation
 import UIKit
 
 class PhotoViewCell: UICollectionViewCell {
     let imageView = UIImageView()
+    let thumbnail = GalleryThumbnailBinding()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -35,7 +32,13 @@ class PhotoViewCell: UICollectionViewCell {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func configure(with image: UIImage) {
-        imageView.image = image
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        resetThumbnail()
+    }
+
+    func resetThumbnail() {
+        thumbnail.cancel()
+        imageView.image = nil
     }
 }
