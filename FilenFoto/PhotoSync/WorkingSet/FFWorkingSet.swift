@@ -10,12 +10,12 @@ import CoreData
 import os
 
 final class FFWorkingSet {
-    private let assetManager: FFResourceManager
+    private let manager: FFCoreDataManager
     private let directory: URL
     private let io: WorkingSetIO
 
     init(assetManager: FFResourceManager, cache: FFResourceCacheManager, directory: URL) {
-        self.assetManager = assetManager
+        manager = assetManager.manager
         self.directory = directory
         io = WorkingSetIO(
             cacheOut: { await cache.cacheOut(from: $0, to: $1) },
@@ -32,10 +32,6 @@ final class FFWorkingSet {
     
     private let lock = OSAllocatedUnfairLock()
     
-    func requestWorkingSet(for asset: FotoAsset) -> WorkingSetFotoAsset {
-        requestWorkingSet(for: typedID(asset))
-    }
-
     func requestWorkingSet(for typedObjectId: FFObjectID<FotoAsset>) -> WorkingSetFotoAsset {
         let assetObjectId = typedObjectId.raw
         
@@ -44,7 +40,7 @@ final class FFWorkingSet {
                 return workingAsset
             }
             
-            let workingAsset = WorkingSetFotoAsset(asset: typedObjectId, assetManager: assetManager, directory: directory, io: io)
+            let workingAsset = WorkingSetFotoAsset(asset: typedObjectId, manager: manager, directory: directory, io: io)
 
             workingSetMap.setObject(workingAsset, forKey: assetObjectId)
             return workingAsset

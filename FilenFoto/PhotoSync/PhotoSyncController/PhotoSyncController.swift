@@ -39,10 +39,10 @@ class PhotoSyncController: ObservableObject {
             .store(in: &cancellables)
     }
 
-    convenience init(manager: FFCoreDataManager, workingSet: FFWorkingSet,
-                     providers: PhotoSyncProviders, session: PhotoContext) {
+    convenience init(resourceManager: FFResourceManager, workingSet: FFWorkingSet,
+                     providers: PhotoSyncProviders) {
         self.init { controller in
-            controller.libraryBatch(manager: manager, workingSet: workingSet, providers: providers, session: session)
+            controller.libraryBatch(resourceManager: resourceManager, workingSet: workingSet, providers: providers)
         }
     }
 
@@ -69,18 +69,18 @@ class PhotoSyncController: ObservableObject {
         }
     }
 
-    private func libraryBatch(manager: FFCoreDataManager, workingSet: FFWorkingSet,
-                              providers: PhotoSyncProviders, session: PhotoContext) -> SyncBatch {
+    private func libraryBatch(resourceManager: FFResourceManager, workingSet: FFWorkingSet,
+                              providers: PhotoSyncProviders) -> SyncBatch {
         let library = PHAsset.fetchAssets(with: PHFetchOptions())
         return SyncBatch(count: library.count) { index in
             let asset = library.object(at: index)
             return {
                 await self.startProviderActions(
-                    for: asset, manager: manager, workingSet: workingSet, providers: providers, session: session
+                    for: asset, resourceManager: resourceManager, workingSet: workingSet, providers: providers
                 )
             }
         } finish: {
-            await manager.saveContextIfNeeded()
+            await resourceManager.manager.saveContextIfNeeded()
         }
     }
 
@@ -120,16 +120,17 @@ class PhotoSyncController: ObservableObject {
         }
     }
 
-    private func startProviderActions(for asset: PHAsset, manager: FFCoreDataManager, workingSet: FFWorkingSet,
-                                      providers: PhotoSyncProviders, session: PhotoContext) async {
-        let id = typedID(manager.insert(for: asset))
-        let workingAsset = workingSet.requestWorkingSet(for: id)
-
+    private func startProviderActions(for asset: PHAsset, resourceManager: FFResourceManager,
+                                      workingSet: FFWorkingSet, providers: PhotoSyncProviders) async {
+        let manager = resourceManager.manager
+        let workingAsset: WorkingSetFotoAsset
         do {
-            try await workingAsset.retrieveResources(withSupportingPHAsset: asset)
+            let id = try manager.insert(for: asset)
+            workingAsset = workingSet.requestWorkingSet(for: id)
+            try await resourceManager.synchronize(workingAsset, from: asset)
         } catch {
             logger.error("\(error)")
-            session.report("An error ocurred while pulling resources for \(asset.localIdentifier)")
+            resourceManager.session.report("An error ocurred while pulling resources for \(asset.localIdentifier)")
             advanceProgress(by: calculateTotalProgressUnits(for: 1))
             return
         }

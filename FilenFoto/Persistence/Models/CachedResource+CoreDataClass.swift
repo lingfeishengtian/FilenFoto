@@ -12,7 +12,7 @@ import os
 
 
 // The contexts keep the reference alive without making the cache and its manager retain each other.
-final class ResourceCacheOwner {
+final class ResourceCacheOwner: Sendable {
     static let contextKey = "resourceCacheOwner"
 
     private struct Reference {

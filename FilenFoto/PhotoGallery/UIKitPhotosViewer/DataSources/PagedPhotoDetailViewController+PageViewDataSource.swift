@@ -22,7 +22,7 @@ extension PagedPhotoDetailViewController: UIPageViewControllerDataSource {
         }
         
         let prevIndexPath = IndexPath(row: indexBefore, section: currentIndexPath.section)
-        let prevIndexObjectId = typedID(fotoAsset(at: prevIndexPath))
+        guard let prevIndexObjectId = photoID(at: prevIndexPath) else { return nil }
         return getViewController(at: prevIndexObjectId)
     }
 
@@ -40,7 +40,7 @@ extension PagedPhotoDetailViewController: UIPageViewControllerDataSource {
         }
         
         let nextIndexPath = IndexPath(row: indexAfter, section: currentIndexPath.section)
-        let nextIndexObjectId = typedID(fotoAsset(at: nextIndexPath))
+        guard let nextIndexObjectId = photoID(at: nextIndexPath) else { return nil }
         return getViewController(at: nextIndexObjectId)
     }
 }

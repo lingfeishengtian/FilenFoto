@@ -1,118 +1,175 @@
 //
-//  FFAssetManager.swift
+//  FFResourceManager.swift
 //  FilenFoto
-//
-//  Created by Hunter Han on 9/15/25.
 //
 
 import CoreData
 import Foundation
 import Photos
-import os.log
+
+struct PhotoSource {
+    struct Resource {
+        let type: PHAssetResourceType
+        let name: String
+        let export: (URL) async throws -> Void
+    }
+
+    let metadata: PhotoMetadata
+    let resources: [Resource]
+    let isCurrent: () -> Bool
+
+    func checkRevision() throws {
+        try Task.checkCancellation()
+        guard isCurrent() else { throw SyncError.sourceChanged }
+    }
+}
+
+extension PhotoSource {
+    init(_ asset: PHAsset) {
+        let metadata = PhotoMetadata(asset)
+        let resources = PHAssetResource.assetResources(for: asset).map { resource in
+            Resource(type: resource.type, name: resource.originalFilename) { url in
+                let options = PHAssetResourceRequestOptions()
+                options.isNetworkAccessAllowed = true
+                try await PHAssetResourceManager.default().writeData(for: resource, toFile: url, options: options)
+            }
+        }
+        self.init(metadata: metadata, resources: resources) {
+            let current = PHAsset.fetchAssets(withLocalIdentifiers: [metadata.localIdentifier], options: nil).firstObject
+            return current.map(PhotoMetadata.init) == metadata
+        }
+    }
+}
+
+enum SyncError: Error {
+    case sourceChanged, ambiguousRemote
+}
 
 class FFResourceManager {
-    let logger = Logger(subsystem: Bundle.main.bundlePath, category: "FFAssetManager")
-
     let manager: FFCoreDataManager
     let session: PhotoContext
+    private let remote: (any SyncRemote)?
 
-    init(manager: FFCoreDataManager, session: PhotoContext) {
+    init(manager: FFCoreDataManager, session: PhotoContext, remote: (any SyncRemote)? = nil) {
         self.manager = manager
         self.session = session
+        self.remote = remote
     }
 
-    private func validate(remoteResources: [RemoteResource], existIn workingDirectory: URL) -> Bool {
-        let contentsOfWorkingDirectory = (try? FileManager.default.contentsOfDirectory(at: workingDirectory, includingPropertiesForKeys: .none)) ?? []
+    func synchronize(_ workingAsset: WorkingSetFotoAsset, from asset: PHAsset) async throws {
+        let id = workingAsset.assetID
+        try await workingAsset.withCoordinatedWrite { folder in
+            try await self.synchronize(id, from: PhotoSource(asset), in: folder)
+        }
+    }
 
-        for remoteResource in remoteResources {
-            if !contentsOfWorkingDirectory.contains(remoteResource.fileURL(in: workingDirectory)!) {
-                return false
+    func synchronize(_ id: FFObjectID<FotoAsset>, from source: PhotoSource, in folder: URL) async throws {
+        try source.checkRevision()
+        let plan = try await fetchAssets(for: id, from: source, writeTo: folder)
+        if plan != .complete {
+            try await syncResources(in: folder, for: id, initial: plan == .initial, checkRevision: source.checkRevision)
+        }
+        try source.checkRevision()
+    }
+
+    // Each checkpoint goes straight to SQLite. A failed save must not leave changes
+    // in the shared writer that a subsequent retry could mistake for durable state.
+    func checkpoint<T: Sendable>(_ id: FFObjectID<FotoAsset>, _ body: (FotoAsset, NSManagedObjectContext) throws -> T) throws -> T {
+        let context = manager.newStoreContext()
+        return try context.performAndWait {
+            guard let asset = try context.existingObject(with: id.raw) as? FotoAsset else {
+                throw FilenFotoError.coreDataContext
             }
+            let result = try body(asset, context)
+            if context.hasChanges { try context.save() }
+            return result
         }
-
-        return true
     }
 
-    /// Fetches assets for the given FotoAsset from the iOS Photo asset and writes to the specified destination folder. Throws if context generation fails.
-    ///
-    /// - Returns: Whether or not a remote sync to the cloud service provider is required.
-    func fetchAssets(for parentContextFotoAsset: FFObjectID<FotoAsset>, from iosPhotoAsset: PHAsset, writeTo destinationFolder: URL) async throws
-        -> WorkingAssetState
-    {
-        let resources = PHAssetResource.assetResources(for: iosPhotoAsset)
-        let existingState = try await withTemporaryManagedObjectContext(parentContextFotoAsset, manager: manager) { [self] dbAsset -> WorkingAssetState? in
-            let existing = dbAsset.remoteResourcesArray
-            guard !existing.isEmpty, iosPhotoAsset.modificationDate == dbAsset.dateModified,
-                  resources.count == existing.count else { return nil }
+    enum Plan { case complete, initial, resume }
 
-            let filesPresent = validate(remoteResources: existing, existIn: destinationFolder)
-            if existing.allSatisfy({ $0.filenUuid != nil }) {
-                return filesPresent ? .alreadySynced : .needsDownloadFromCloud
+    private struct Export {
+        let id: UUID
+        let type: PHAssetResourceType
+        let name: String
+        let hash: Data
+    }
+
+    func fetchAssets(for id: FFObjectID<FotoAsset>, from source: PhotoSource, writeTo folder: URL) async throws -> Plan {
+        guard !source.resources.isEmpty else { throw FilenFotoError.missingResources }
+        let existing = try checkpoint(id) { asset, _ -> Plan? in
+            guard asset.localUuid == source.metadata.localIdentifier else { throw SyncError.sourceChanged }
+            let all = asset.remoteResourcesArray
+            let active = all.filter { !$0.isMarkedForDeletion }
+            guard source.metadata.modified == asset.dateModified, active.count == source.resources.count else {
+                return nil
             }
-            return filesPresent ? .needsSync : nil
-        }
-        if let existingState { return existingState }
-
-        try FileManager.default.createDirectory(at: destinationFolder, withIntermediateDirectories: true)
-        try FileManager.default.clearDirectoryContents(at: destinationFolder)
-        let options = PHAssetResourceRequestOptions()
-        options.isNetworkAccessAllowed = true
-
-        // Stage every file before replacing metadata, so a failed export cannot commit a partial set.
-        var staged: [(id: UUID, type: PHAssetResourceType, name: String, hash: Data)] = []
-        for resource in resources {
-            let id = UUID()
-            let url = destinationFolder.appending(path: id.uuidString)
-            try await PHAssetResourceManager.default().writeData(for: resource, toFile: url, options: options)
-            let hash = Data(try FileManager.getSHA256(forFile: url))
-            staged.append((id, resource.type, resource.originalFilename, hash))
-        }
-
-        try await withTemporaryManagedObjectContext(parentContextFotoAsset, manager: manager) { [staged] dbAsset, context in
-            for oldResource in dbAsset.remoteResourcesArray {
-                oldResource.isMarkedForDeletion = true
+            var unmatched = active
+            for item in source.resources {
+                guard let index = unmatched.firstIndex(where: {
+                    $0.assetResourceType == item.type && $0.originalFilename == item.name
+                }) else { return nil }
+                let resource = unmatched.remove(at: index)
+                if resource.filenUuid == nil {
+                    guard let url = resource.fileURL(in: folder),
+                          FileManager.default.fileExists(atPath: url.path) else { return nil }
+                }
             }
-            for item in staged {
-                let resource = RemoteResource(context: context)
-                resource.uuid = item.id
-                resource.assetResourceType = item.type
-                resource.originalFilename = item.name
-                resource.parentAsset = dbAsset
-                resource.fileHashBinary = item.hash
+            source.metadata.apply(to: asset)
+            return all.contains { $0.isMarkedForDeletion || $0.filenUuid == nil } ? .resume : .complete
+        }
+        if let existing { return existing }
+
+        let files = FileManager.default
+        let staging = folder.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try files.createDirectory(at: staging, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: staging) }
+
+        var exports: [Export] = []
+        for item in source.resources {
+            try Task.checkCancellation()
+            let uuid = UUID()
+            let url = staging.appending(path: uuid.uuidString)
+            try await item.export(url)
+            exports.append(Export(id: uuid, type: item.type, name: item.name,
+                                  hash: Data(try FileManager.getSHA256(forFile: url))))
+        }
+        try source.checkRevision()
+        return try checkpoint(id) { asset, context in
+            guard asset.localUuid == source.metadata.localIdentifier else { throw SyncError.sourceChanged }
+            let old = asset.remoteResourcesArray
+            var unmatched = old.filter { !$0.isMarkedForDeletion }
+            for item in exports {
+                // A retry may have lost every working file. Match the bytes one-to-one
+                // to preserve both confirmed uploads and ambiguous operation names.
+                let uuid: UUID
+                if let index = unmatched.firstIndex(where: {
+                    $0.uuid != nil && $0.assetResourceType == item.type && $0.originalFilename == item.name
+                        && $0.fileHashBinary == item.hash
+                }), let existing = unmatched.remove(at: index).uuid {
+                    uuid = existing
+                } else {
+                    uuid = item.id
+                    let resource = RemoteResource(context: context)
+                    resource.uuid = uuid
+                    resource.assetResourceType = item.type
+                    resource.originalFilename = item.name
+                    resource.parentAsset = asset
+                    resource.fileHashBinary = item.hash
+                }
+                let destination = folder.appending(path: uuid.uuidString)
+                if files.fileExists(atPath: destination.path) { try files.removeItem(at: destination) }
+                try files.moveItem(at: staging.appending(path: item.id.uuidString), to: destination)
             }
-        }
-        return .needsSync
-    }
-
-    /// Syncs resources from the working directory without retaining managed objects during transfers.
-    func syncResources(in workingDirectory: URL, for fotoAssetId: FFObjectID<FotoAsset>) async throws {
-        let folder = try await filenCreateRootFolderIfNeeded(fotoAssetId: fotoAssetId)
-        let (uploads, deletions) = try await withTemporaryManagedObjectContext(fotoAssetId, manager: manager) { dbAsset in
-            let resources = dbAsset.remoteResourcesArray
-            let uploads = resources.filter { $0.filenUuid == nil && !$0.isMarkedForDeletion }.map { typedID($0) }
-            let deletions = resources.filter { $0.isMarkedForDeletion }.map { typedID($0) }
-            return (uploads, deletions)
-        }
-        for resource in uploads {
-            try await filenUpload(resource: resource, inCloudFolder: folder.uuidString, inLocalFolder: workingDirectory)
-        }
-        for resource in deletions {
-            try await filenDelete(resource: resource, inLocalFolder: workingDirectory)
+            for resource in unmatched { resource.isMarkedForDeletion = true }
+            source.metadata.apply(to: asset)
+            // No earlier create could have run before the first resource plan was saved.
+            return old.isEmpty && asset.filenResourceFolderUuid == nil ? .initial : .resume
         }
     }
 
-    private func filenCreateRootFolderIfNeeded(fotoAssetId: FFObjectID<FotoAsset>) async throws -> UUID {
-        if let existing = try await withTemporaryManagedObjectContext(fotoAssetId, manager: manager, { $0.filenResourceFolderUuid }) {
-            return existing
-        }
-        let client = try session.unwrappedFilenClient()
-        let root = try session.unwrappedRootFolderDirectory()
-        let directory = try await client.createDirInDir(parentUuid: root.uuidString, name: UUID().uuidString)
-        guard let id = UUID(uuidString: directory.uuid) else { throw FilenFotoError.invalidFile }
-        try await withTemporaryManagedObjectContext(fotoAssetId, manager: manager) { $0.filenResourceFolderUuid = id }
-        return id
+    func syncClient() throws -> any SyncRemote {
+        if let remote { return remote }
+        return try session.unwrappedFilenClient()
     }
-
-    // TODO: Validate sync status (filen folder and file contents exist?)
-    // TODO: Vaildate file hashes (after they're downloaded into the working set)
 }

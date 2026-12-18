@@ -11,13 +11,6 @@ import Photos.PHAssetResource
 import os
 
 
-enum WorkingAssetState {
-    case unknown
-    case needsSync
-    case needsDownloadFromCloud
-    case alreadySynced
-}
-
 struct WorkingResource {
     let id: FFObjectID<RemoteResource>
     let uuid: UUID
@@ -42,49 +35,35 @@ actor WorkingSetFotoAsset {
     private let manager: FFCoreDataManager
     nonisolated let assetID: FFObjectID<FotoAsset>
     nonisolated let workingSetRootFolder: URL
-    private let assetManager: FFResourceManager
     private let logger = Logger(subsystem: "com.github.hunterhan.FilenFoto", category: "WorkingSetFotoAsset")
 
-    private var retrieval: Task<Void, Error>?
+    private var activeWrite: Task<Void, Error>?
     private var downloads: [UUID: Transfer] = [:]
 
     nonisolated var placemarkName: String? {
         try? manager.backgroundRead(assetID) { $0.placemark?.name }
     }
 
-    init(asset: FFObjectID<FotoAsset>, assetManager: FFResourceManager, directory: URL, io: WorkingSetIO) {
-        self.assetManager = assetManager
-        self.manager = assetManager.manager
+    init(asset: FFObjectID<FotoAsset>, manager: FFCoreDataManager, directory: URL, io: WorkingSetIO) {
+        self.manager = manager
         self.io = io
         self.assetID = asset
         // A weak-map replacement can start before the previous instance finishes deinit.
         self.workingSetRootFolder = directory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     }
 
-    func retrieveResources(withSupportingPHAsset iosAsset: PHAsset? = nil) async throws {
-        if let retrieval { return try await retrieval.value }
-        guard let iosAsset else {
-            guard try manager.backgroundRead(assetID, { $0.countOfRemoteResources > 0 }) else {
-                throw FilenFotoError.missingResources
-            }
-            return
-        }
+    /// Concurrent write requests for this asset share the active operation and its result.
+    func withCoordinatedWrite(_ operation: @Sendable @escaping (URL) async throws -> Void) async throws {
+        if let activeWrite { return try await activeWrite.value }
 
-        // PhotoKit can clear the working directory. Drain existing readers and prevent
-        // new transfers until the updated files and resource records are ready.
+        // Reserve the directory before waiting so new transfers queue behind the write.
         let pending = downloads.values.map(\.task)
         let task = Task {
-            defer { retrieval = nil }
+            defer { activeWrite = nil }
             for transfer in pending { await transfer.value }
-            let state = try await assetManager.fetchAssets(for: assetID, from: iosAsset, writeTo: workingSetRootFolder)
-            guard try manager.backgroundRead(assetID, { $0.countOfRemoteResources > 0 }) else {
-                throw FilenFotoError.missingResources
-            }
-            if state == .needsSync {
-                try await assetManager.syncResources(in: workingSetRootFolder, for: assetID)
-            }
+            try await operation(workingSetRootFolder)
         }
-        retrieval = task
+        activeWrite = task
         try await task.value
     }
 
@@ -100,7 +79,9 @@ actor WorkingSetFotoAsset {
 
     func resource(for resourceType: PHAssetResourceType, cancellable: Bool = false) async throws -> URL {
         io.requestStarted()
-        while let retrieval { try await retrieval.value }
+        // Read the latest resource records even if sync failed. A failed write can
+        // leave usable local files or remote resources behind.
+        while let activeWrite { _ = await activeWrite.result }
         try Task.checkCancellation()
         let resource = try manager.backgroundRead(assetID) { asset -> WorkingResource in
             guard let remote = asset.remoteResourcesArray.first(where: {

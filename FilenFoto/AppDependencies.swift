@@ -46,9 +46,9 @@ struct AppDependencies {
             ),
             placemark: PlacemarkProvider(manager: persistence)
         )
-        syncController = PhotoSyncController(manager: persistence, workingSet: workingSet, providers: providers, session: session)
+        syncController = PhotoSyncController(resourceManager: resourceManager, workingSet: workingSet, providers: providers)
         photoDataSource = PhotoDataSource(
-            manager: persistence, managedObjectContext: persistence.mainContext,
+            managedObjectContext: persistence.mainContext,
             workingSet: workingSet, thumbnailProvider: providers.thumbnail
         )
     }

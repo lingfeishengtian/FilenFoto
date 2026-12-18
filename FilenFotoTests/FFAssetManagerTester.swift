@@ -16,7 +16,7 @@ import Testing
 @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["FILEN_LIVE_TESTS"] == "1"))
 struct FFAssetManagerTester {
     let dependencies = AppDependencies()
-    var context: NSManagedObjectContext { dependencies.persistence.newChildContext() }
+    var context: NSManagedObjectContext { dependencies.persistence.mainContext }
     
     var testAsset: PHAsset {
         // TODO: Request permissions first
@@ -46,41 +46,35 @@ struct FFAssetManagerTester {
 
     @Test func testBasicAsset() async throws {
         ensureEnvironmentIsSetUpForTesting()
-        let insertedAsset = try! await fetchAssetsFromLibrary(testAsset: testAsset)
-        await uploadAssetsAndValidate(testAsset: testAsset, insertedFotoAsset: insertedAsset)
+        let insertedAsset = try await fetchAssetsFromLibrary(testAsset: testAsset)
+        try await uploadAssetsAndValidate(insertedFotoAsset: insertedAsset)
     }
     
     @Test func testLivePhotoAsset() async throws {
         ensureEnvironmentIsSetUpForTesting()
-        let insertedAsset = try! await fetchAssetsFromLibrary(testAsset: testLivePhotoAsset)
-        await uploadAssetsAndValidate(testAsset: testLivePhotoAsset, insertedFotoAsset: insertedAsset)
+        let insertedAsset = try await fetchAssetsFromLibrary(testAsset: testLivePhotoAsset)
+        try await uploadAssetsAndValidate(insertedFotoAsset: insertedAsset)
         await dependencies.persistence.saveContextIfNeeded()
     }
     
     @Test func testWorkingSet() async throws {
-        let insertedFotoAsset = dependencies.persistence.insert(for: testLivePhotoAsset)
+        let asset = testLivePhotoAsset
+        let insertedFotoAsset = try dependencies.persistence.insert(for: asset)
         await dependencies.persistence.saveContextIfNeeded()
 
-        let task = Task {
-            let workingAsset = dependencies.workingSet.requestWorkingSet(for: insertedFotoAsset)
-            
-            try await workingAsset.retrieveResources(withSupportingPHAsset: testLivePhotoAsset)
-            
-            
-            // Validate all filenUuids
-            let doesAssetDirExistInRootPhotoDir = try await doesUUIDExistInFilen(fileUuid: insertedFotoAsset.filenResourceFolderUuid!, parentUuid: try! dependencies.session.unwrappedRootFolderDirectory())
-            #expect(doesAssetDirExistInRootPhotoDir)
-            
-            let remoteResources = insertedFotoAsset.remoteResourcesArray
-            for remoteResource in remoteResources {
-                let doesRemoteResourceExistInAssetDir = try await doesUUIDExistInFilen(fileUuid: remoteResource.filenUuid!, parentUuid: insertedFotoAsset.filenResourceFolderUuid!)
-                #expect(doesRemoteResourceExistInAssetDir)
-            }
+        let workingAsset = dependencies.workingSet.requestWorkingSet(for: insertedFotoAsset)
+        try await dependencies.resourceManager.synchronize(workingAsset, from: asset)
+
+        let (folder, resources) = try dependencies.persistence.backgroundRead(insertedFotoAsset) { asset in
+            (try #require(asset.filenResourceFolderUuid), try asset.remoteResourcesArray.map { resource in try #require(resource.filenUuid) })
         }
-        
-        try await task.value
+        let root = try dependencies.session.unwrappedRootFolderDirectory()
+        #expect(try await doesUUIDExistInFilen(fileUuid: folder, parentUuid: root))
+        for uuid in resources {
+            #expect(try await doesUUIDExistInFilen(fileUuid: uuid, parentUuid: folder))
+        }
     }
-    
+
     func doesUUIDExistInFilen(fileUuid: UUID, parentUuid: UUID) async throws -> Bool {
         let filenClient = try dependencies.session.unwrappedFilenClient()
         let filesInParent = try await filenClient.listDir(dirUuid: parentUuid.uuidString)
@@ -113,17 +107,17 @@ struct FFAssetManagerTester {
         }
     }
 
-    func fetchAssetsFromLibrary(testAsset: PHAsset) async throws -> FotoAsset {
+    func fetchAssetsFromLibrary(testAsset: PHAsset) async throws -> FFObjectID<FotoAsset> {
         let assetsManager = dependencies.resourceManager
 
-        let insertedFotoAsset = dependencies.persistence.insert(for: testAsset)
-        let workingDirectory = workingDirectory(for: insertedFotoAsset)
+        let insertedFotoAsset = try dependencies.persistence.insert(for: testAsset)
+        let workingDirectory = try workingDirectory(for: insertedFotoAsset)
 
         // Create working directory if it doesn't exist
         try? FileManager.default.createDirectory(at: workingDirectory, withIntermediateDirectories: true, attributes: nil)
 
         do {
-            try await assetsManager.fetchAssets(for: typedID(insertedFotoAsset), from: testAsset, writeTo: workingDirectory)
+            _ = try await assetsManager.fetchAssets(for: insertedFotoAsset, from: PhotoSource(testAsset), writeTo: workingDirectory)
         } catch {
             #expect(Bool(false), "\(error)")
         }
@@ -132,53 +126,37 @@ struct FFAssetManagerTester {
         let numberOfResourcesInFinalDirectory = try FileManager.default.contentsOfDirectory(atPath: workingDirectory.path).count
         #expect(numberOfResourcesInFinalDirectory == resources.count)
 
-        let remoteResources = insertedFotoAsset.remoteResourcesArray
-        #expect(remoteResources.count == resources.count)
-        for remoteResource in remoteResources {
-            let fileThatShouldExist = workingDirectory.appending(path: remoteResource.uuid!.uuidString)
-            #expect(FileManager.default.fileExists(atPath: fileThatShouldExist.path))
-
-            // TODO: Validate hash
+        let remoteIDs = try dependencies.persistence.backgroundRead(insertedFotoAsset) { asset in
+            try asset.remoteResourcesArray.map { resource in try #require(resource.uuid) }
         }
-        
+        #expect(remoteIDs.count == resources.count)
+        for uuid in remoteIDs {
+            let file = workingDirectory.appending(path: uuid.uuidString)
+            #expect(FileManager.default.fileExists(atPath: file.path))
+        }
         return insertedFotoAsset
     }
-    
-    func uploadAssetsAndValidate(testAsset: PHAsset, insertedFotoAsset: FotoAsset) async {
-        let assetManager = dependencies.resourceManager
-        let workingDirectory = workingDirectory(for: insertedFotoAsset)
-        
-        do {
-            try await assetManager.syncResources(in: workingDirectory, for: typedID(insertedFotoAsset))
-        } catch {
-            #expect(Bool(false), "\(error)")
-        }
-        
-        // TODO: At this point, the original assets have been moved into cache, so we should validate the state of the cache
-        
-        let remoteResources = insertedFotoAsset.remoteResourcesArray
-        for remoteResource in remoteResources {
-            let downloadLocation = temporaryDownloadLocation(for: remoteResource)
-            
-            do {
-                try await dependencies.session.filenClient!.downloadFileToPath(fileUuid: remoteResource.filenUuid!.uuidString, path: downloadLocation.path())
-                let hashOfWorkingDirectoryFile = remoteResource.fileHashBinary!
-                let hashOfDownloadedFile = Data(try FileManager.getSHA256(forFile: downloadLocation))
-                
-                #expect(hashOfDownloadedFile == hashOfWorkingDirectoryFile)
-            } catch {
-                #expect(Bool(false), "\(error)")
+
+    func uploadAssetsAndValidate(insertedFotoAsset: FFObjectID<FotoAsset>) async throws {
+        let workingDirectory = try workingDirectory(for: insertedFotoAsset)
+        try await dependencies.resourceManager.syncResources(in: workingDirectory, for: insertedFotoAsset)
+
+        let resources = try dependencies.persistence.backgroundRead(insertedFotoAsset) { asset in
+            try asset.remoteResourcesArray.map { resource in
+                (try #require(resource.uuid), try #require(resource.filenUuid), try #require(resource.fileHashBinary))
             }
         }
-        
-        // TODO: Delete files that were uploaded
+        let client = try dependencies.session.unwrappedFilenClient()
+        for (uuid, filenUUID, expectedHash) in resources {
+            let downloadLocation = TestResourceManager.shared.tempDir.appending(path: uuid.uuidString)
+            try await client.downloadFileToPath(fileUuid: filenUUID.uuidString, path: downloadLocation.path())
+            let hash = Data(try FileManager.getSHA256(forFile: downloadLocation))
+            #expect(hash == expectedHash)
+        }
     }
-    
-    func workingDirectory(for fotoAsset: FotoAsset) -> URL {
-        TestResourceManager.shared.tempDir.appending(path: "FFAssetManagerTest").appending(component: fotoAsset.uuid!.uuidString)
-    }
-    
-    func temporaryDownloadLocation(for remoteResource: RemoteResource) -> URL {
-        TestResourceManager.shared.tempDir.appending(path: remoteResource.uuid!.uuidString)
+
+    func workingDirectory(for id: FFObjectID<FotoAsset>) throws -> URL {
+        let uuid = try dependencies.persistence.backgroundRead(id) { asset in try #require(asset.uuid) }
+        return TestResourceManager.shared.tempDir.appending(path: "FFAssetManagerTest").appending(component: uuid.uuidString)
     }
 }

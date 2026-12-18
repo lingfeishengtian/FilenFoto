@@ -8,54 +8,21 @@
 import Foundation
 import CoreData
 
-struct FFObjectID<T: NSManagedObject>: Hashable {
+struct FFObjectID<T: NSManagedObject>: Hashable, Sendable {
     let raw: NSManagedObjectID
-    
-    func getReadOnlyObject(manager: FFCoreDataManager) -> ReadOnlyNSManagedObject<T>? {
-        manager.readOnly(from: self)
+
+    fileprivate init(_ object: T) {
+        precondition(!object.objectID.isTemporaryID, "Save or obtain a permanent ID before sharing an object")
+        raw = object.objectID
     }
 }
 
-@dynamicMemberLookup
-public struct ReadOnlyNSManagedObject<RawNSManagedObject: NSManagedObject> {
-    private let object: RawNSManagedObject
-    private let context: NSManagedObjectContext?
-    
-    init(_ object: RawNSManagedObject, manager: FFCoreDataManager) {
-        #if DEBUG
-        let isPreview = ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1"
-
-        if !isPreview {
-            assert(!object.objectID.isTemporaryID)
-            assert(manager.validateIsInBackgroundContext(object: object) || manager.validateIsInMainContext(object: object))
-        }
-        #endif
-        self.object = object
-        self.context = object.managedObjectContext
-    }
-    
-    public var underlyingObject: RawNSManagedObject {
-        get {
-            object
-        }
-    }
-    
-    /// Exposes only read-only KeyPaths (compile-time safety)
-    public subscript<T>(dynamicMember keyPath: KeyPath<RawNSManagedObject, T>) -> T {
-        guard let context else { return object[keyPath: keyPath] }
-        return context.performAndWait { object[keyPath: keyPath] }
-    }
-}
-
+/// Call on the object's context queue.
 func typedID<T: NSManagedObject>(_ object: T) -> FFObjectID<T> {
-    FFObjectID(raw: object.objectID)
+    FFObjectID(object)
 }
 
-func typedID<T: NSManagedObject>(_ object: ReadOnlyNSManagedObject<T>) -> FFObjectID<T> {
-    typedID(object.underlyingObject)
-}
-
-func withTemporaryManagedObjectContext<T: NSManagedObject, R>(
+func withTemporaryManagedObjectContext<T: NSManagedObject, R: Sendable>(
     _ objectID: FFObjectID<T>,
     manager: FFCoreDataManager,
     _ body: @escaping (T, NSManagedObjectContext) throws -> R
@@ -76,7 +43,7 @@ func withTemporaryManagedObjectContext<T: NSManagedObject, R>(
     return result
 }
 
-func withTemporaryManagedObjectContext<T: NSManagedObject, R>(
+func withTemporaryManagedObjectContext<T: NSManagedObject, R: Sendable>(
     _ objectID: FFObjectID<T>,
     manager: FFCoreDataManager,
     _ body: @escaping (T) throws -> R
