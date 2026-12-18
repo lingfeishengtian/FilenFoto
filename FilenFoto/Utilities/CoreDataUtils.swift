@@ -19,6 +19,7 @@ struct FFObjectID<T: NSManagedObject>: Hashable {
 @dynamicMemberLookup
 public struct ReadOnlyNSManagedObject<RawNSManagedObject: NSManagedObject> {
     private let object: RawNSManagedObject
+    private let context: NSManagedObjectContext?
     
     public init(_ object: RawNSManagedObject) {
         self.init(object, manager: .shared)
@@ -34,6 +35,7 @@ public struct ReadOnlyNSManagedObject<RawNSManagedObject: NSManagedObject> {
         }
         #endif
         self.object = object
+        self.context = object.managedObjectContext
     }
     
     public var underlyingObject: RawNSManagedObject {
@@ -44,7 +46,8 @@ public struct ReadOnlyNSManagedObject<RawNSManagedObject: NSManagedObject> {
     
     /// Exposes only read-only KeyPaths (compile-time safety)
     public subscript<T>(dynamicMember keyPath: KeyPath<RawNSManagedObject, T>) -> T {
-        object[keyPath: keyPath]
+        guard let context else { return object[keyPath: keyPath] }
+        return context.performAndWait { object[keyPath: keyPath] }
     }
 }
 
@@ -59,29 +62,30 @@ func typedID<T: NSManagedObject>(_ object: ReadOnlyNSManagedObject<T>) -> FFObje
 func withTemporaryManagedObjectContext<T: NSManagedObject, R>(
     _ objectID: FFObjectID<T>,
     manager: FFCoreDataManager = .shared,
-    _ body: (T, NSManagedObjectContext) async throws -> R
+    _ body: @escaping (T, NSManagedObjectContext) throws -> R
 ) async throws -> R {
-    let temporaryBackgroundContext = manager.newChildContext()
-    let object = temporaryBackgroundContext.object(with: objectID.raw) as? T
-    
-    guard let object else {
-        throw FilenFotoError.coreDataContext
+    let context = manager.newChildContext()
+    let result = try await context.perform {
+        guard let object = try context.existingObject(with: objectID.raw) as? T,
+              !object.isDeleted else {
+            throw FilenFotoError.coreDataContext
+        }
+        let value = try body(object, context)
+        if context.hasChanges {
+            try context.save()
+        }
+        return value
     }
-    
-    let returnValue = try await body(object, temporaryBackgroundContext)
-    
-    try temporaryBackgroundContext.save()
-    await manager.saveContextIfNeeded()
-    
-    return returnValue
+    try await manager.saveBackgroundChanges()
+    return result
 }
 
 func withTemporaryManagedObjectContext<T: NSManagedObject, R>(
     _ objectID: FFObjectID<T>,
     manager: FFCoreDataManager = .shared,
-    _ body: (T) async throws -> R
+    _ body: @escaping (T) throws -> R
 ) async throws -> R {
     return try await withTemporaryManagedObjectContext(objectID, manager: manager) { object, _ in
-        return try await body(object)
+        return try body(object)
     }
 }

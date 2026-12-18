@@ -9,66 +9,57 @@ import Foundation
 
 extension FFResourceManager {
     func filenUpload(resource: FFObjectID<RemoteResource>, inCloudFolder filenResourceFolderUuid: String, inLocalFolder workingDirectory: URL) async throws {
-        try await withTemporaryManagedObjectContext(resource) { resource in
-            let filenClient = try PhotoContext.shared.unwrappedFilenClient()
-            
-            let pathToFile = resource.fileURL(in: workingDirectory)!
-            
-            let uploadedFile = try await filenClient.uploadFileFromPath(
-                dirUuid: filenResourceFolderUuid,
-                filePath: pathToFile.path(),
-                fileName: UUID().uuidString
-            )
-            
-            resource.filenUuid = UUID(uuidString: uploadedFile.uuid)
+        let client = try PhotoContext.shared.unwrappedFilenClient()
+        let url = try await withTemporaryManagedObjectContext(resource) { dbResource in
+            guard let url = dbResource.fileURL(in: workingDirectory) else { throw FilenFotoError.invalidFile }
+            return url
         }
+        let file = try await client.uploadFileFromPath(
+            dirUuid: filenResourceFolderUuid, filePath: url.path(), fileName: UUID().uuidString
+        )
+        guard let uuid = UUID(uuidString: file.uuid) else { throw FilenFotoError.invalidFile }
+        try await withTemporaryManagedObjectContext(resource) { $0.filenUuid = uuid }
     }
-    
+
     func filenDelete(resource: FFObjectID<RemoteResource>, inLocalFolder workingDirectory: URL) async throws {
-        try await withTemporaryManagedObjectContext(resource) { resource in
-            let filenClient = try PhotoContext.shared.unwrappedFilenClient()
-            
-            let temporaryContext = FFCoreDataManager.shared.newChildContext()
-            let resourceToDelete = temporaryContext.object(with: resource.objectID) as? RemoteResource
-            
-            guard let resourceToDelete else {
+        let (fileID, url) = try await withTemporaryManagedObjectContext(resource) { dbResource in
+            (dbResource.filenUuid, dbResource.fileURL(in: workingDirectory))
+        }
+        if let fileID {
+            let client = try PhotoContext.shared.unwrappedFilenClient()
+            try await client.deleteFile(fileUuid: fileID.uuidString)
+        }
+        try await withTemporaryManagedObjectContext(resource) { dbResource, context in
+            guard dbResource.filenUuid == fileID, dbResource.isMarkedForDeletion else {
                 throw FilenFotoError.coreDataContext
             }
-            
-            let pathToFile = resourceToDelete.fileURL(in: workingDirectory)
-            
-            if let filenUuid = resourceToDelete.filenUuid {
-                try await filenClient.deleteFile(fileUuid: filenUuid.uuidString)
-            }
-            
-            resourceToDelete.filenUuid = nil
-            
-            // The file might not even exist, so don't error out when deleting
-            if let pathToFile {
-                try? FileManager.default.removeItem(at: pathToFile)
-            }
+            dbResource.filenUuid = nil
+            context.delete(dbResource)
+        }
+        if let url {
+            try? FileManager.default.removeItem(at: url)
         }
     }
-    
+
     func filenDownload(resource: WorkingResource, toLocalFolder workingDirectory: URL, cancellable: Bool) async throws {
         let filenClient = try PhotoContext.shared.unwrappedFilenClient()
-        
+
         let destinationFilePath = resource.fileURL(in: workingDirectory)
-        
+
         guard let filenUuid = resource.filenUuid else {
             throw FilenFotoError.remoteResourceNotFoundInFilen
         }
-        
+
         if cancellable {
             try await filenClient.cancellableDownloadFileToPath(fileUuid: filenUuid.uuidString, path: destinationFilePath.path())
         } else {
             try await filenClient.downloadFileToPath(fileUuid: filenUuid.uuidString, path: destinationFilePath.path())
         }
     }
-    
+
     func cancelDownload(resource: WorkingResource) throws {
         let filenClient = try PhotoContext.shared.unwrappedFilenClient()
-        
+
         if let filenUuid = resource.filenUuid {
             filenClient.cancelDownload(uuid: filenUuid.uuidString)
         }
