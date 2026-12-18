@@ -8,7 +8,27 @@
 
 import Foundation
 import CoreData
+import os
 
+
+// The contexts keep the reference alive without making the cache and its manager retain each other.
+final class ResourceCacheOwner {
+    static let contextKey = "resourceCacheOwner"
+
+    private struct Reference {
+        weak var cache: FFResourceCacheManager?
+    }
+
+    private let reference = OSAllocatedUnfairLock(initialState: Reference())
+
+    func set(_ cache: FFResourceCacheManager) {
+        reference.withLock { $0.cache = cache }
+    }
+
+    var cache: FFResourceCacheManager? {
+        reference.withLock { $0.cache }
+    }
+}
 
 public class CachedResource: NSManagedObject {
     private var pendingRemoval: (FFResourceCacheManager, UUID)?
@@ -19,8 +39,9 @@ public class CachedResource: NSManagedObject {
         super.willSave()
         pendingRemoval = nil
         guard isDeleted, let context = managedObjectContext, context.parent == nil,
-              context.userInfo["cacheTransaction"] == nil, let name = fileName else { return }
-        let cache = context.userInfo["resourceCache"] as? FFResourceCacheManager ?? .shared
+              context.userInfo["cacheTransaction"] == nil, let name = fileName,
+              let owner = context.userInfo[ResourceCacheOwner.contextKey] as? ResourceCacheOwner,
+              let cache = owner.cache else { return }
         pendingRemoval = (cache, name)
     }
 

@@ -17,7 +17,7 @@ extension ThumbnailProvider {
 
     nonisolated func destinationUrl(for uuid: UUID) -> URL {
         let thumbnailIndex = ThumbnailIndex(uuid)
-        let directory = thumbnailIndex.directory(rootDirectory: FileManager.photoThumbnailDirectory)
+        let directory = thumbnailIndex.directory(rootDirectory: self.directory)
 
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 
@@ -37,7 +37,7 @@ extension ThumbnailProvider {
     @available(*, deprecated, renamed: "thumbnail(for:)", message: "Use either a ReadOnly or an FFObjectID")
     nonisolated func thumbnail(for fotoAsset: FotoAsset) -> UIImage? {
         let objectId = typedID(fotoAsset)
-        return thumbnail(for: objectId.getReadOnlyObject()!)
+        return thumbnail(for: objectId.getReadOnlyObject(manager: manager)!)
     }
 
     func imageResource(for workingSetAsset: WorkingSetFotoAsset, mediaType: PHAssetMediaType) async throws -> UIImage {

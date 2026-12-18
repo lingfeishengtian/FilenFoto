@@ -19,22 +19,6 @@ extension FileManager {
         return urls(for: .documentDirectory, in: .userDomainMask)[0]
     }
 
-    static let photoThumbnailDirectory = createAppDirectory(folderName: THUMBNAIL_FOLDER_ROOT)
-    static let photoCacheDirectory = createAppDirectory(folderName: PHOTO_CACHE_FOLDER_ROOT)
-    static let workingSetDirectory = createAppDirectory(folderName: WORKING_SET_FOLDER_ROOT)
-    
-    static func createAppDirectory(folderName: String) -> URL {
-        let folder = FileManager.default.documentsDirectory.appendingPathComponent(folderName)
-        
-        do {
-            try FileManager.default.createFolderIfNeeded(at: folder)
-        } catch {
-            // TODO: Better error handling
-            fatalError("Failed to create app directory: \(error)")
-        }
-        
-        return folder
-    }
 }
 
 // MARK: - File/Directory Utilities

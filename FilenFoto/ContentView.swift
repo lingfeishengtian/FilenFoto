@@ -9,17 +9,17 @@ import SwiftUI
 
 struct ContentView: View {
     @EnvironmentObject var photoContext: PhotoContext
+    let dependencies: AppDependencies
 
     var body: some View {
         ZStack {
             switch (photoContext.filenClient, photoContext.rootPhotoDirectory) {
             case (nil, nil):
-//                PhotoGallery()
                 LoginView()
             case (_, nil):
                 RootDirSelection()
             case (_, _):
-                PhotoGallery()
+                PhotoGallery(photoDataSource: dependencies.photoDataSource, syncController: dependencies.syncController)
             }
             
             ErrorMessages()
@@ -28,6 +28,7 @@ struct ContentView: View {
 }
 
 #Preview {
-    ContentView()
-        .environmentObject(PhotoContext.shared)
+    let dependencies = AppDependencies.preview()
+    ContentView(dependencies: dependencies)
+        .environmentObject(dependencies.session)
 }

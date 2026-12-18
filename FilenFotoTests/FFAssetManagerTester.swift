@@ -5,15 +5,18 @@
 //  Created by Hunter Han on 9/16/25.
 //
 
+import CoreData
 import Foundation
 import Photos
 import Testing
 
 @testable import FilenFoto
 
+@MainActor
 @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["FILEN_LIVE_TESTS"] == "1"))
 struct FFAssetManagerTester {
-    let context = FFCoreDataManager.shared.newChildContext()
+    let dependencies = AppDependencies()
+    var context: NSManagedObjectContext { dependencies.persistence.newChildContext() }
     
     var testAsset: PHAsset {
         // TODO: Request permissions first
@@ -37,8 +40,8 @@ struct FFAssetManagerTester {
     }
     
     func ensureEnvironmentIsSetUpForTesting() {
-        #expect(PhotoContext.shared.filenClient != nil)
-        #expect(PhotoContext.shared.rootPhotoDirectory != nil)
+        #expect(dependencies.session.filenClient != nil)
+        #expect(dependencies.session.rootPhotoDirectory != nil)
     }
 
     @Test func testBasicAsset() async throws {
@@ -51,21 +54,21 @@ struct FFAssetManagerTester {
         ensureEnvironmentIsSetUpForTesting()
         let insertedAsset = try! await fetchAssetsFromLibrary(testAsset: testLivePhotoAsset)
         await uploadAssetsAndValidate(testAsset: testLivePhotoAsset, insertedFotoAsset: insertedAsset)
-        await FFCoreDataManager.shared.saveContextIfNeeded()
+        await dependencies.persistence.saveContextIfNeeded()
     }
     
     @Test func testWorkingSet() async throws {
-        let insertedFotoAsset = FFCoreDataManager.shared.insert(for: testLivePhotoAsset)
-        await FFCoreDataManager.shared.saveContextIfNeeded()
+        let insertedFotoAsset = dependencies.persistence.insert(for: testLivePhotoAsset)
+        await dependencies.persistence.saveContextIfNeeded()
 
         let task = Task {
-            let workingAsset = WorkingSetFotoAsset(asset: typedID(insertedFotoAsset))
+            let workingAsset = dependencies.workingSet.requestWorkingSet(for: insertedFotoAsset)
             
             try await workingAsset.retrieveResources(withSupportingPHAsset: testLivePhotoAsset)
             
             
             // Validate all filenUuids
-            let doesAssetDirExistInRootPhotoDir = try await doesUUIDExistInFilen(fileUuid: insertedFotoAsset.filenResourceFolderUuid!, parentUuid: try! PhotoContext.shared.unwrappedRootFolderDirectory())
+            let doesAssetDirExistInRootPhotoDir = try await doesUUIDExistInFilen(fileUuid: insertedFotoAsset.filenResourceFolderUuid!, parentUuid: try! dependencies.session.unwrappedRootFolderDirectory())
             #expect(doesAssetDirExistInRootPhotoDir)
             
             let remoteResources = insertedFotoAsset.remoteResourcesArray
@@ -79,7 +82,7 @@ struct FFAssetManagerTester {
     }
     
     func doesUUIDExistInFilen(fileUuid: UUID, parentUuid: UUID) async throws -> Bool {
-        let filenClient = try PhotoContext.shared.unwrappedFilenClient()
+        let filenClient = try dependencies.session.unwrappedFilenClient()
         let filesInParent = try await filenClient.listDir(dirUuid: parentUuid.uuidString)
         
         for dir in filesInParent.directories {
@@ -111,9 +114,9 @@ struct FFAssetManagerTester {
     }
 
     func fetchAssetsFromLibrary(testAsset: PHAsset) async throws -> FotoAsset {
-        let assetsManager = FFResourceManager()
+        let assetsManager = dependencies.resourceManager
 
-        let insertedFotoAsset = FFCoreDataManager.shared.insert(for: testAsset)
+        let insertedFotoAsset = dependencies.persistence.insert(for: testAsset)
         let workingDirectory = workingDirectory(for: insertedFotoAsset)
 
         // Create working directory if it doesn't exist
@@ -142,7 +145,7 @@ struct FFAssetManagerTester {
     }
     
     func uploadAssetsAndValidate(testAsset: PHAsset, insertedFotoAsset: FotoAsset) async {
-        let assetManager = FFResourceManager()
+        let assetManager = dependencies.resourceManager
         let workingDirectory = workingDirectory(for: insertedFotoAsset)
         
         do {
@@ -158,7 +161,7 @@ struct FFAssetManagerTester {
             let downloadLocation = temporaryDownloadLocation(for: remoteResource)
             
             do {
-                try await PhotoContext.shared.filenClient!.downloadFileToPath(fileUuid: remoteResource.filenUuid!.uuidString, path: downloadLocation.path())
+                try await dependencies.session.filenClient!.downloadFileToPath(fileUuid: remoteResource.filenUuid!.uuidString, path: downloadLocation.path())
                 let hashOfWorkingDirectoryFile = remoteResource.fileHashBinary!
                 let hashOfDownloadedFile = Data(try FileManager.getSHA256(forFile: downloadLocation))
                 

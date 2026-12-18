@@ -13,13 +13,18 @@ import Photos
 actor ThumbnailProvider: PhotoActionProviderDelegate {
     let version: Int16 = 2
 
-    private init() {}
-    static let shared = ThumbnailProvider()
+    let manager: FFCoreDataManager
+    let directory: URL
+
+    init(manager: FFCoreDataManager, directory: URL) {
+        self.manager = manager
+        self.directory = directory
+    }
 
     static let audioThumbnail = UIImage()  // TODO: Load the default audio image from assets (maybe later generate thumbnail from soundwave???)
 
     func initiateProtocol(for workingSetAsset: WorkingSetFotoAsset, supportingPHAsset: PHAsset) async throws -> ProviderCompletion? {
-        let (uuid, mediaType, size) = try await withTemporaryManagedObjectContext(workingSetAsset.assetID) { asset in
+        let (uuid, mediaType, size) = try await withTemporaryManagedObjectContext(workingSetAsset.assetID, manager: manager) { asset in
             guard let uuid = asset.uuid else { throw FilenFotoError.coreDataContext }
             let size = self.compressedPixelSize(pixelHeight: asset.pixelHeight, pixelWidth: asset.pixelWidth)
             return (uuid, asset.mediaType, size)

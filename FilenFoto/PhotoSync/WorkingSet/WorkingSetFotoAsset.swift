@@ -31,12 +31,8 @@ struct WorkingResource {
 struct WorkingSetIO {
     var willRetire: () throws -> Void = {}
     var requestStarted: () -> Void = {}
-    var cacheOut: (FFObjectID<RemoteResource>, URL) async -> Bool = {
-        await FFResourceCacheManager.shared.cacheOut(from: $0, to: $1)
-    }
-    var insert: (FFObjectID<RemoteResource>, URL) async throws -> Void = {
-        try await FFResourceCacheManager.shared.insert(remoteResourceId: $0, fileUrl: $1)
-    }
+    var cacheOut: (FFObjectID<RemoteResource>, URL) async -> Bool
+    var insert: (FFObjectID<RemoteResource>, URL) async throws -> Void
     var download: (WorkingResource, URL, Bool) async throws -> Void
     var cancel: (WorkingResource) throws -> Void
 }
@@ -56,12 +52,10 @@ actor WorkingSetFotoAsset {
         try? manager.backgroundRead(assetID) { $0.placemark?.name }
     }
 
-    init(asset: FFObjectID<FotoAsset>, manager: FFCoreDataManager = .shared,
-         directory: URL = FileManager.workingSetDirectory, io: WorkingSetIO? = nil) {
-        let assetManager = FFResourceManager()
+    init(asset: FFObjectID<FotoAsset>, assetManager: FFResourceManager, directory: URL, io: WorkingSetIO) {
         self.assetManager = assetManager
-        self.manager = manager
-        self.io = io ?? WorkingSetIO(download: assetManager.filenDownload, cancel: assetManager.cancelDownload)
+        self.manager = assetManager.manager
+        self.io = io
         self.assetID = asset
         // A weak-map replacement can start before the previous instance finishes deinit.
         self.workingSetRootFolder = directory.appendingPathComponent(UUID().uuidString, isDirectory: true)

@@ -11,7 +11,7 @@ import CoreData
 struct FFObjectID<T: NSManagedObject>: Hashable {
     let raw: NSManagedObjectID
     
-    func getReadOnlyObject(manager: FFCoreDataManager = .shared) -> ReadOnlyNSManagedObject<T>? {
+    func getReadOnlyObject(manager: FFCoreDataManager) -> ReadOnlyNSManagedObject<T>? {
         manager.readOnly(from: self)
     }
 }
@@ -21,10 +21,6 @@ public struct ReadOnlyNSManagedObject<RawNSManagedObject: NSManagedObject> {
     private let object: RawNSManagedObject
     private let context: NSManagedObjectContext?
     
-    public init(_ object: RawNSManagedObject) {
-        self.init(object, manager: .shared)
-    }
-
     init(_ object: RawNSManagedObject, manager: FFCoreDataManager) {
         #if DEBUG
         let isPreview = ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1"
@@ -61,7 +57,7 @@ func typedID<T: NSManagedObject>(_ object: ReadOnlyNSManagedObject<T>) -> FFObje
 
 func withTemporaryManagedObjectContext<T: NSManagedObject, R>(
     _ objectID: FFObjectID<T>,
-    manager: FFCoreDataManager = .shared,
+    manager: FFCoreDataManager,
     _ body: @escaping (T, NSManagedObjectContext) throws -> R
 ) async throws -> R {
     let context = manager.newChildContext()
@@ -82,7 +78,7 @@ func withTemporaryManagedObjectContext<T: NSManagedObject, R>(
 
 func withTemporaryManagedObjectContext<T: NSManagedObject, R>(
     _ objectID: FFObjectID<T>,
-    manager: FFCoreDataManager = .shared,
+    manager: FFCoreDataManager,
     _ body: @escaping (T) throws -> R
 ) async throws -> R {
     return try await withTemporaryManagedObjectContext(objectID, manager: manager) { object, _ in

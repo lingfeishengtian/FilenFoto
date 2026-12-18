@@ -9,7 +9,14 @@ import CoreData
 import SwiftUI
 
 struct PhotoDataSource: PhotoDataSourceProtocol {
+    let manager: FFCoreDataManager
     let managedObjectContext: NSManagedObjectContext
+    let workingSet: FFWorkingSet
+    let thumbnailProvider: ThumbnailProvider
+
+    func readOnlyAsset(_ asset: FotoAsset) -> ReadOnlyNSManagedObject<FotoAsset> {
+        ReadOnlyNSManagedObject(asset, manager: manager)
+    }
 
     func fetchRequestController() -> NSFetchedResultsController<FotoAsset> {
         let fetchRequest = FotoAsset.fetchRequest()
@@ -23,11 +30,11 @@ struct PhotoDataSource: PhotoDataSourceProtocol {
     }
 
     func thumbnail(for photoId: ReadOnlyNSManagedObject<FotoAsset>) -> UIImage? {
-        ThumbnailProvider.shared.thumbnail(for: photoId)
+        thumbnailProvider.thumbnail(for: photoId)
     }
 
     func photo(for photoId: ReadOnlyNSManagedObject<FotoAsset>) -> FFDisplayableImage? {
-        let workingSetFotoAsset = FFWorkingSet.default.requestWorkingSet(for: photoId.underlyingObject)
+        let workingSetFotoAsset = workingSet.requestWorkingSet(for: typedID(photoId))
         let displayableImage = FFImage(workingAsset: workingSetFotoAsset, thumbnail: thumbnail(for: photoId))
         return displayableImage
     }
@@ -36,16 +43,16 @@ struct PhotoDataSource: PhotoDataSourceProtocol {
 let testPath = FileManager.default.documentsDirectory.appendingPathComponent("Test")
 
 struct PhotoGallery: View {
-    @Environment(\.managedObjectContext) var viewContext
-    @EnvironmentObject var photoContext: PhotoContext
-    @StateObject private var syncController: PhotoSyncController = .shared
+    let photoDataSource: PhotoDataSource
+    @ObservedObject var syncController: PhotoSyncController
+    var automaticallySync = true
 
     var body: some View {
         TabView {
             Tab("Gallery", systemImage: "photo.on.rectangle.angled") {
                 ZStack {
                     PhotosViewer(
-                        photoDataSource: PhotoDataSource(managedObjectContext: viewContext),
+                        photoDataSource: photoDataSource,
                         swiftUIProvider: PhotoViewProvider()
                     )
 
@@ -65,10 +72,11 @@ struct PhotoGallery: View {
                 }
                 .ignoresSafeArea(edges: .bottom)
                 .onAppear {
+                    guard automaticallySync else { return }
                     do {
-                        try PhotoSyncController.shared.beginSync()
+                        try syncController.beginSync()
                     } catch FilenFotoError.noCameraPermissions {
-                        PhotoSyncController.shared.requestPermission { succeeded in
+                        syncController.requestPermission { succeeded in
                             if succeeded {
                                 print("Permission granted.")
                             }
@@ -87,9 +95,8 @@ struct PhotoGallery: View {
 }
 
 #Preview {
-    PhotoGallery()
-        .environmentObject(PhotoContext.shared)
-        .environment(\.managedObjectContext, FFCoreDataManager.shared.mainContext)
+    let dependencies = AppDependencies.preview()
+    PhotoGallery(photoDataSource: dependencies.photoDataSource, syncController: dependencies.syncController, automaticallySync: false)
 }
 
 func deepClone<T: NSManagedObject>(

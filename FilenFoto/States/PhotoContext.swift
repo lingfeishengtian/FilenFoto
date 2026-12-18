@@ -10,42 +10,38 @@ import UIKit
 import os
 
 class PhotoContext: ObservableObject {
-    static let shared = PhotoContext()
-    private init() {}
+    private let defaults: FFDefaults?
     private static let logger = Logger(subsystem: "com.hunterhan.FilenFoto", category: "PhotoContext")
     
-    @Published var filenClient: FilenClient? = {
-        guard let authData = FFDefaults.shared.filenAuthData else {
-            return nil
-        }
-
-        do {
-            return try clientFromCredentials(clientCredentials: authData)
-        } catch {
-            logger.warning("Failed to create FilenClient from stored credentials: \(error.localizedDescription)")
-            return nil
-        }
-    }() {
+    @Published var filenClient: FilenClient? = nil {
         didSet {
             if let client = filenClient {
-                FFDefaults.shared.filenAuthData = client.exportCredentials()
+                defaults?.filenAuthData = client.exportCredentials()
             }
         }
     }
     
-    @Published var rootPhotoDirectory: UUID? = {
-        guard let rootUUIDString = FFDefaults.shared.rootFolderUUID else { return nil }
-        
-        return UUID(uuidString: rootUUIDString)
-    }() {
+    @Published var rootPhotoDirectory: UUID? = nil {
         didSet {
             if let directory = rootPhotoDirectory {
-                FFDefaults.shared.rootFolderUUID = directory.uuidString
+                defaults?.rootFolderUUID = directory.uuidString
             }
         }
     }
     
     @Published var errorMessages: [String] = []
+
+    init(defaults: FFDefaults? = nil) {
+        self.defaults = defaults
+        rootPhotoDirectory = defaults?.rootFolderUUID.flatMap(UUID.init(uuidString:))
+        if let authData = defaults?.filenAuthData {
+            do {
+                filenClient = try clientFromCredentials(clientCredentials: authData)
+            } catch {
+                Self.logger.warning("Failed to create FilenClient from stored credentials: \(error.localizedDescription)")
+            }
+        }
+    }
     
     func report(error: FilenClientError) {
         self.report(error.errorDescription ?? "Unknown error")

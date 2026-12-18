@@ -8,10 +8,6 @@
 import Foundation
 
 class FFDefaults {
-    static let shared = FFDefaults()
-    
-    private init() {}
-    
     private let userDefaults = UserDefaults.standard
     
     private let FILEN_AUTH_DATA_KEY = "filenAuthData"

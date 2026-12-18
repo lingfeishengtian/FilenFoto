@@ -85,15 +85,15 @@ class PhotoGalleryTemplateViewController: UIViewController {
             return nil
         }
         
-        return ReadOnlyNSManagedObject(fotoAsset)
+        return photoDataSource.readOnlyAsset(fotoAsset)
     }
     
     func fotoAsset(at indexPath: IndexPath) -> ReadOnlyNSManagedObject<FotoAsset> {
-        ReadOnlyNSManagedObject(fetchResultsController.object(at: indexPath))
+        photoDataSource.readOnlyAsset(fetchResultsController.object(at: indexPath))
     }
     
     func fotoAsset(at index: Int) -> ReadOnlyNSManagedObject<FotoAsset> {
-        ReadOnlyNSManagedObject(fetchResultsController.object(at: IndexPath(row: index, section: 0)))
+        photoDataSource.readOnlyAsset(fetchResultsController.object(at: IndexPath(row: index, section: 0)))
     }
     
     func indexPath(for objectId: PhotoIdentifier) -> IndexPath? {
