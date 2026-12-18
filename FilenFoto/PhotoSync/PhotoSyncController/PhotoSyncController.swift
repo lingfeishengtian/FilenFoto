@@ -123,11 +123,12 @@ class PhotoSyncController: ObservableObject {
     private func startProviderActions(for asset: PHAsset, resourceManager: FFResourceManager,
                                       workingSet: FFWorkingSet, providers: PhotoSyncProviders) async {
         let manager = resourceManager.manager
+        let source = PhotoSource(asset)
         let workingAsset: WorkingSetFotoAsset
         do {
             let id = try manager.insert(for: asset)
             workingAsset = workingSet.requestWorkingSet(for: id)
-            try await resourceManager.synchronize(workingAsset, from: asset)
+            try await resourceManager.synchronize(workingAsset, from: source)
         } catch {
             logger.error("\(error)")
             resourceManager.session.report("An error ocurred while pulling resources for \(asset.localIdentifier)")
@@ -138,7 +139,7 @@ class PhotoSyncController: ObservableObject {
         // TODO: Make working set asset actually report progress
         completeWorkingSetAssetRetrieval()
 
-        await runProviders(for: workingAsset, supportingPHAsset: asset, manager: manager, providers: providers)
+        await runProviders(for: workingAsset, source: source, manager: manager, providers: providers)
     }
 }
 

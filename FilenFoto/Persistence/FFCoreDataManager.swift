@@ -14,6 +14,7 @@ actor FFCoreDataManager {
     private let persistentContainer: NSPersistentContainer
     private let backgroundContext: NSManagedObjectContext
     private let cacheOwner = ResourceCacheOwner()
+    private let assetCheckpoints = OSAllocatedUnfairLock(initialState: ())
     
     let logger = Logger(subsystem: "com.hunterhan.FilenFoto", category: "CoreData")
     
@@ -36,6 +37,10 @@ actor FFCoreDataManager {
             persistentContainer.persistentStoreDescriptions = [NSPersistentStoreDescription(url: storeURL)]
         }
 
+        for description in persistentContainer.persistentStoreDescriptions {
+            description.shouldMigrateStoreAutomatically = true
+            description.shouldInferMappingModelAutomatically = true
+        }
         persistentContainer.loadPersistentStores { description, error in
             if let error = error {
                 fatalError("Failed to load Core Data stack: \(error)")
@@ -131,6 +136,23 @@ actor FFCoreDataManager {
             guard let object = try backgroundContext.existingObject(with: id.raw) as? T,
                   !object.isDeleted else { throw FilenFotoError.coreDataContext }
             return try body(object)
+        }
+    }
+
+    /// Resource revisions and provider publication share this transaction boundary.
+    /// A fresh context sees the latest committed revision and discards failed saves.
+    nonisolated func assetCheckpoint<R: Sendable>(
+        _ id: FFObjectID<FotoAsset>, _ body: (FotoAsset, NSManagedObjectContext) throws -> R
+    ) throws -> R {
+        try assetCheckpoints.withLock {
+            let context = newStoreContext()
+            return try context.performAndWait {
+                guard let asset = try context.existingObject(with: id.raw) as? FotoAsset,
+                      !asset.isDeleted else { throw FilenFotoError.coreDataContext }
+                let result = try body(asset, context)
+                if context.hasChanges { try context.save() }
+                return result
+            }
         }
     }
 

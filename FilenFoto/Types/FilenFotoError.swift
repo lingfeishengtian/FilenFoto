@@ -12,6 +12,7 @@ enum FilenFotoError: LocalizedError {
     case coreDataContext
     case invalidFile
     case invalidImage
+    case unsupportedThumbnailMedia
     case invalidVideo
     case invalidAudio
     case missingResources
@@ -55,6 +56,8 @@ enum FilenFotoError: LocalizedError {
             return "The app was modified in a way that this app cannot recover from. Please reinstall the app."
         case .invalidImage:
             return "File could not be parsed as image."
+        case .unsupportedThumbnailMedia:
+            return "Thumbnail generation is unavailable for this media type."
         case .invalidVideo:
             return "File could not be parsed as video."
         case .invalidAudio:

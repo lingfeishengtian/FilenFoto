@@ -29,7 +29,7 @@ class FFImage: UIImageView, FFDisplayableImage {
         super.init(image: thumbnail)
         
         loadTask = Task.detached(priority: .background) { [weak self] in
-            guard let imageResource = try? await workingAsset.resource(for: .photo, cancellable: true), let uiImage = UIImage(contentsOfFile: imageResource.path()) else {
+            guard let imageResource = try? await workingAsset.imageResource(cancellable: true), let uiImage = UIImage(contentsOfFile: imageResource.path()) else {
                 return
             }
             

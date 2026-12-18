@@ -9,11 +9,18 @@ import Foundation
 import UIKit
 import CoreData
 
+enum GalleryThumbnailRevision: Hashable, Sendable {
+    case unavailable
+    case legacy
+    case generated(UUID)
+}
+
 /// All fields are copied together on the gallery's main context.
 struct GalleryAssetSnapshot: Sendable {
     let id: PhotoIdentifier
     let uuid: UUID
     let dateModified: Date?
+    let thumbnailRevision: GalleryThumbnailRevision
     let pixelHeight: Int64
     let pixelWidth: Int64
 
@@ -24,6 +31,11 @@ struct GalleryAssetSnapshot: Sendable {
         id = typedID(asset)
         self.uuid = uuid
         dateModified = asset.dateModified
+        if asset.sourceRevision == asset.thumbnailSourceRevision {
+            thumbnailRevision = asset.thumbnailRevision.map(GalleryThumbnailRevision.generated) ?? .legacy
+        } else {
+            thumbnailRevision = .unavailable
+        }
         pixelHeight = asset.pixelHeight
         pixelWidth = asset.pixelWidth
     }

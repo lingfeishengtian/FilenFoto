@@ -27,7 +27,9 @@ struct PhotoSource {
 extension PhotoSource {
     init(_ asset: PHAsset) {
         let metadata = PhotoMetadata(asset)
-        let resources = PHAssetResource.assetResources(for: asset).map { resource in
+        let assetResources = PHAssetResource.assetResources(for: asset)
+        let resourceNames = Self.resourceNames(assetResources)
+        let resources = assetResources.map { resource in
             Resource(type: resource.type, name: resource.originalFilename) { url in
                 let options = PHAssetResourceRequestOptions()
                 options.isNetworkAccessAllowed = true
@@ -35,9 +37,14 @@ extension PhotoSource {
             }
         }
         self.init(metadata: metadata, resources: resources) {
-            let current = PHAsset.fetchAssets(withLocalIdentifiers: [metadata.localIdentifier], options: nil).firstObject
-            return current.map(PhotoMetadata.init) == metadata
+            guard let current = PHAsset.fetchAssets(withLocalIdentifiers: [metadata.localIdentifier], options: nil).firstObject,
+                  PhotoMetadata(current) == metadata else { return false }
+            return Self.resourceNames(PHAssetResource.assetResources(for: current)) == resourceNames
         }
+    }
+
+    private static func resourceNames(_ resources: [PHAssetResource]) -> [String] {
+        resources.map { "\($0.type.rawValue):\($0.originalFilename)" }.sorted()
     }
 }
 
@@ -57,9 +64,13 @@ class FFResourceManager {
     }
 
     func synchronize(_ workingAsset: WorkingSetFotoAsset, from asset: PHAsset) async throws {
+        try await synchronize(workingAsset, from: PhotoSource(asset))
+    }
+
+    func synchronize(_ workingAsset: WorkingSetFotoAsset, from source: PhotoSource) async throws {
         let id = workingAsset.assetID
         try await workingAsset.withCoordinatedWrite { folder in
-            try await self.synchronize(id, from: PhotoSource(asset), in: folder)
+            try await self.synchronize(id, from: source, in: folder)
         }
     }
 
@@ -72,18 +83,8 @@ class FFResourceManager {
         try source.checkRevision()
     }
 
-    // Each checkpoint goes straight to SQLite. A failed save must not leave changes
-    // in the shared writer that a subsequent retry could mistake for durable state.
     func checkpoint<T: Sendable>(_ id: FFObjectID<FotoAsset>, _ body: (FotoAsset, NSManagedObjectContext) throws -> T) throws -> T {
-        let context = manager.newStoreContext()
-        return try context.performAndWait {
-            guard let asset = try context.existingObject(with: id.raw) as? FotoAsset else {
-                throw FilenFotoError.coreDataContext
-            }
-            let result = try body(asset, context)
-            if context.hasChanges { try context.save() }
-            return result
-        }
+        try manager.assetCheckpoint(id, body)
     }
 
     enum Plan { case complete, initial, resume }
@@ -115,6 +116,7 @@ class FFResourceManager {
                           FileManager.default.fileExists(atPath: url.path) else { return nil }
                 }
             }
+            try source.checkRevision()
             source.metadata.apply(to: asset)
             return all.contains { $0.isMarkedForDeletion || $0.filenUuid == nil } ? .resume : .complete
         }
@@ -136,9 +138,11 @@ class FFResourceManager {
         }
         try source.checkRevision()
         return try checkpoint(id) { asset, context in
+            try source.checkRevision()
             guard asset.localUuid == source.metadata.localIdentifier else { throw SyncError.sourceChanged }
             let old = asset.remoteResourcesArray
             var unmatched = old.filter { !$0.isMarkedForDeletion }
+            var addedResource = false
             for item in exports {
                 // A retry may have lost every working file. Match the bytes one-to-one
                 // to preserve both confirmed uploads and ambiguous operation names.
@@ -150,6 +154,7 @@ class FFResourceManager {
                     uuid = existing
                 } else {
                     uuid = item.id
+                    addedResource = true
                     let resource = RemoteResource(context: context)
                     resource.uuid = uuid
                     resource.assetResourceType = item.type
@@ -162,7 +167,7 @@ class FFResourceManager {
                 try files.moveItem(at: staging.appending(path: item.id.uuidString), to: destination)
             }
             for resource in unmatched { resource.isMarkedForDeletion = true }
-            source.metadata.apply(to: asset)
+            source.metadata.apply(to: asset, resourcesChanged: addedResource || !unmatched.isEmpty)
             // No earlier create could have run before the first resource plan was saved.
             return old.isEmpty && asset.filenResourceFolderUuid == nil ? .initial : .resume
         }

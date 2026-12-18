@@ -44,7 +44,7 @@ struct AppDependencies {
                 manager: persistence,
                 directory: directory.appending(path: THUMBNAIL_FOLDER_ROOT, directoryHint: .isDirectory)
             ),
-            placemark: PlacemarkProvider(manager: persistence)
+            placemark: PlacemarkProvider()
         )
         syncController = PhotoSyncController(resourceManager: resourceManager, workingSet: workingSet, providers: providers)
         photoDataSource = PhotoDataSource(

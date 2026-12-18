@@ -77,16 +77,25 @@ actor WorkingSetFotoAsset {
         let task: Task<Void, Never>
     }
 
+    func imageResource(cancellable: Bool = false) async throws -> URL {
+        try await resource(for: [.fullSizePhoto, .photo], cancellable: cancellable)
+    }
+
     func resource(for resourceType: PHAssetResourceType, cancellable: Bool = false) async throws -> URL {
+        try await resource(for: [resourceType], cancellable: cancellable)
+    }
+
+    private func resource(for resourceTypes: [PHAssetResourceType], cancellable: Bool) async throws -> URL {
         io.requestStarted()
         // Read the latest resource records even if sync failed. A failed write can
         // leave usable local files or remote resources behind.
         while let activeWrite { _ = await activeWrite.result }
         try Task.checkCancellation()
         let resource = try manager.backgroundRead(assetID) { asset -> WorkingResource in
-            guard let remote = asset.remoteResourcesArray.first(where: {
-                $0.assetResourceType == resourceType && !$0.isMarkedForDeletion
-            }) else { throw FilenFotoError.remoteResourceNotFoundInFilen }
+            let active = asset.remoteResourcesArray.filter { !$0.isMarkedForDeletion }
+            guard let remote = resourceTypes.lazy.compactMap({ type in
+                active.first { $0.assetResourceType == type }
+            }).first else { throw FilenFotoError.remoteResourceNotFoundInFilen }
             guard let uuid = remote.uuid else { throw FilenFotoError.invalidFile }
             return WorkingResource(id: typedID(remote), uuid: uuid, filenUuid: remote.filenUuid)
         }
@@ -104,7 +113,7 @@ actor WorkingSetFotoAsset {
                 // The last caller cancelled. Let the old transfer finish cleanup
                 // before registering another request for the same Filen UUID.
                 await current.task.value
-                return try await self.resource(for: resourceType, cancellable: cancellable)
+                return try await self.resource(for: resourceTypes, cancellable: cancellable)
             }
             transfer = current
         } else {
