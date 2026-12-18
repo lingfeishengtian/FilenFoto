@@ -17,44 +17,26 @@ import Accelerate
 ///   - height: image height
 /// - Returns: UIImage (nil on error)
 func cgImageFromI420File(url: URL, width: Int, height: Int) -> CGImage? {
-    guard let raw = try? Data(contentsOf: url),
-        raw.count >= width * height * 3 / 2
-    else {
-        return nil
-    }
+    guard width > 0, height > 0, width.isMultiple(of: 2), height.isMultiple(of: 2),
+          width <= Int.max / 4 / height,
+          let raw = try? Data(contentsOf: url),
+          raw.count >= width * height * 3 / 2 else { return nil }
 
-    let halfWidth = width / 2
-    let halfHeight = height / 2
+    // Pixel range (full range 0–255)
+    var pixelRange = ImageUtilitiesConstants.YUV420P_PIXEL_RANGE
 
-    // Split planes
-    let yPlane = raw.withUnsafeBytes { ptr -> vImage_Buffer in
-        vImage_Buffer(
-            data: UnsafeMutableRawPointer(mutating: ptr.baseAddress!),
-            height: vImagePixelCount(height),
-            width: vImagePixelCount(width),
-            rowBytes: width
-        )
-    }
+    // Generate conversion info
+    var conversionInfo = vImage_YpCbCrToARGB()
+    var err = vImageConvert_YpCbCrToARGB_GenerateConversion(
+        kvImage_YpCbCrToARGBMatrix_ITU_R_601_4,
+        &pixelRange,
+        &conversionInfo,
+        kvImage420Yp8_Cb8_Cr8,
+        kvImageARGB8888,
+        vImage_Flags(kvImageNoFlags)
+    )
 
-    let cbPlane = raw.withUnsafeBytes { ptr -> vImage_Buffer in
-        let offset = width * height
-        return vImage_Buffer(
-            data: UnsafeMutableRawPointer(mutating: ptr.baseAddress!.advanced(by: offset)),
-            height: vImagePixelCount(halfHeight),
-            width: vImagePixelCount(halfWidth),
-            rowBytes: halfWidth
-        )
-    }
-
-    let crPlane = raw.withUnsafeBytes { ptr -> vImage_Buffer in
-        let offset = width * height + halfWidth * halfHeight
-        return vImage_Buffer(
-            data: UnsafeMutableRawPointer(mutating: ptr.baseAddress!.advanced(by: offset)),
-            height: vImagePixelCount(halfHeight),
-            width: vImagePixelCount(halfWidth),
-            rowBytes: halfWidth
-        )
-    }
+    guard err == kvImageNoError else { return nil }
 
     // Destination ARGB buffer
     var destARGB: vImage_Buffer = {
@@ -71,39 +53,25 @@ func cgImageFromI420File(url: URL, width: Int, height: Int) -> CGImage? {
         )
     }()
 
-    // Pixel range (full range 0–255)
-    var pixelRange = ImageUtilitiesConstants.YUV420P_PIXEL_RANGE
-
-    // Generate conversion info
-    var conversionInfo = vImage_YpCbCrToARGB()
-    var err = vImageConvert_YpCbCrToARGB_GenerateConversion(
-        kvImage_YpCbCrToARGBMatrix_ITU_R_601_4,
-        &pixelRange,
-        &conversionInfo,
-        kvImage420Yp8_Cb8_Cr8,
-        kvImageARGB8888,
-        vImage_Flags(kvImageNoFlags)
-    )
-    
-    guard err == kvImageNoError else { return nil }
-
-    // Convert YUV420 → ARGB
-    var yPlaneVar = yPlane
-    var cbPlaneVar = cbPlane
-    var crPlaneVar = crPlane
-    err = vImageConvert_420Yp8_Cb8_Cr8ToARGB8888(
-        &yPlaneVar,
-        &cbPlaneVar,
-        &crPlaneVar,
-        &destARGB,
-        &conversionInfo,
-        nil,
-        255,
-        vImage_Flags(kvImageNoFlags)
-    )
-    
-    guard err == kvImageNoError else { return nil }
-
+    // vImage borrows all three planes only for the duration of withUnsafeBytes.
+    err = raw.withUnsafeBytes { bytes in
+        let base = UnsafeMutableRawPointer(mutating: bytes.baseAddress!)
+        func plane(offset: Int, columns: Int, rows: Int) -> vImage_Buffer {
+            vImage_Buffer(data: base.advanced(by: offset), height: vImagePixelCount(rows),
+                          width: vImagePixelCount(columns), rowBytes: columns)
+        }
+        let pixels = width * height
+        var y = plane(offset: 0, columns: width, rows: height)
+        var cb = plane(offset: pixels, columns: width / 2, rows: height / 2)
+        var cr = plane(offset: pixels + pixels / 4, columns: width / 2, rows: height / 2)
+        return vImageConvert_420Yp8_Cb8_Cr8ToARGB8888(
+            &y, &cb, &cr, &destARGB, &conversionInfo, nil, 255, vImage_Flags(kvImageNoFlags)
+        )
+    }
+    guard err == kvImageNoError else {
+        destARGB.data.deallocate()
+        return nil
+    }
     return makeCGImage(from: destARGB)
 }
 
@@ -115,7 +83,7 @@ fileprivate func makeCGImage(from buffer: vImage_Buffer) -> CGImage? {
 
     guard let data = buffer.data else { return nil }
 
-    let provider = CGDataProvider(
+    guard let provider = CGDataProvider(
         dataInfo: nil,
         data: data,
         size: rowBytes * height,
@@ -123,7 +91,10 @@ fileprivate func makeCGImage(from buffer: vImage_Buffer) -> CGImage? {
             // Release the memory because CGImage (via CGDataProvider) takes ownership of the buffer
             // and will call this release function when it is deallocated.
             pointer.deallocate()
-        })!
+        }) else {
+        data.deallocate()
+        return nil
+    }
 
     return CGImage(
         width: width,
