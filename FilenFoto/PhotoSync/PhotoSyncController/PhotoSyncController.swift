@@ -122,10 +122,10 @@ class PhotoSyncController: ObservableObject {
 
     private func startProviderActions(for asset: PHAsset, manager: FFCoreDataManager, workingSet: FFWorkingSet,
                                       providers: PhotoSyncProviders, session: PhotoContext) async {
-        let id = typedID(manager.insert(for: asset))
-        let workingAsset = workingSet.requestWorkingSet(for: id)
-
+        let workingAsset: WorkingSetFotoAsset
         do {
+            let id = try manager.insert(for: asset)
+            workingAsset = workingSet.requestWorkingSet(for: id)
             try await workingAsset.retrieveResources(withSupportingPHAsset: asset)
         } catch {
             logger.error("\(error)")

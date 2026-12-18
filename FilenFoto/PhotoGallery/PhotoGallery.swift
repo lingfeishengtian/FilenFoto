@@ -9,14 +9,9 @@ import CoreData
 import SwiftUI
 
 struct PhotoDataSource: PhotoDataSourceProtocol {
-    let manager: FFCoreDataManager
     let managedObjectContext: NSManagedObjectContext
     let workingSet: FFWorkingSet
     let thumbnailProvider: ThumbnailProvider
-
-    func readOnlyAsset(_ asset: FotoAsset) -> ReadOnlyNSManagedObject<FotoAsset> {
-        ReadOnlyNSManagedObject(asset, manager: manager)
-    }
 
     func fetchRequestController() -> NSFetchedResultsController<FotoAsset> {
         let fetchRequest = FotoAsset.fetchRequest()
@@ -29,13 +24,13 @@ struct PhotoDataSource: PhotoDataSourceProtocol {
         return controller
     }
 
-    func thumbnail(for photoId: ReadOnlyNSManagedObject<FotoAsset>) -> UIImage? {
-        thumbnailProvider.thumbnail(for: photoId)
+    func thumbnail(for asset: GalleryAssetSnapshot) -> UIImage? {
+        thumbnailProvider.thumbnail(for: asset)
     }
 
-    func photo(for photoId: ReadOnlyNSManagedObject<FotoAsset>) -> FFDisplayableImage? {
-        let workingSetFotoAsset = workingSet.requestWorkingSet(for: typedID(photoId))
-        let displayableImage = FFImage(workingAsset: workingSetFotoAsset, thumbnail: thumbnail(for: photoId))
+    func photo(for asset: GalleryAssetSnapshot) -> FFDisplayableImage? {
+        let workingSetFotoAsset = workingSet.requestWorkingSet(for: asset.id)
+        let displayableImage = FFImage(workingAsset: workingSetFotoAsset, thumbnail: thumbnail(for: asset))
         return displayableImage
     }
 }

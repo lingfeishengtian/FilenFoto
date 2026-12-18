@@ -10,11 +10,6 @@ import Photos
 import UIKit
 
 extension ThumbnailProvider {
-    /// Assumes fotoAsset already has a UUID
-    nonisolated func destinationUrl(for fotoAsset: ReadOnlyNSManagedObject<FotoAsset>) -> URL {
-        destinationUrl(for: fotoAsset.uuid!)
-    }
-
     nonisolated func destinationUrl(for uuid: UUID) -> URL {
         let thumbnailIndex = ThumbnailIndex(uuid)
         let directory = thumbnailIndex.directory(rootDirectory: self.directory)
@@ -24,20 +19,10 @@ extension ThumbnailProvider {
         return directory.appending(path: uuid.uuidString)
     }
 
-//    func storeThumbnail(_ data: Data, for fotoAsset: FotoAsset) throws {
-//        try data.write(to: destinationUrl(for: fotoAsset))
-//    }
-    
-    nonisolated func thumbnail(for fotoAsset: ReadOnlyNSManagedObject<FotoAsset>) -> UIImage? {
-        let fileUrl = destinationUrl(for: fotoAsset)
-
-        return UIImage.fromRawThumbnail(locatedAt: fileUrl, targetSize: compressedPixelSize(pixelHeight: fotoAsset.pixelHeight, pixelWidth: fotoAsset.pixelWidth))
-    }
-    
-    @available(*, deprecated, renamed: "thumbnail(for:)", message: "Use either a ReadOnly or an FFObjectID")
-    nonisolated func thumbnail(for fotoAsset: FotoAsset) -> UIImage? {
-        let objectId = typedID(fotoAsset)
-        return thumbnail(for: objectId.getReadOnlyObject(manager: manager)!)
+    nonisolated func thumbnail(for asset: GalleryAssetSnapshot) -> UIImage? {
+        guard asset.pixelHeight > 0, asset.pixelWidth > 0 else { return nil }
+        let size = compressedPixelSize(pixelHeight: asset.pixelHeight, pixelWidth: asset.pixelWidth)
+        return UIImage.fromRawThumbnail(locatedAt: destinationUrl(for: asset.uuid), targetSize: size)
     }
 
     func imageResource(for workingSetAsset: WorkingSetFotoAsset, mediaType: PHAssetMediaType) async throws -> UIImage {
