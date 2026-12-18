@@ -18,8 +18,11 @@ actor FFCoreDataManager {
     
     let logger = Logger(subsystem: "com.hunterhan.FilenFoto", category: "CoreData")
     
-    private init() {
-        persistentContainer = NSPersistentContainer(name: "FilenFotoModel")
+    // Reuse a single model so multiple temporary stores resolve the same entity classes.
+    private static let model = NSPersistentContainer(name: "FilenFotoModel").managedObjectModel
+
+    init(storeURL: URL? = nil) {
+        persistentContainer = NSPersistentContainer(name: "FilenFotoModel", managedObjectModel: Self.model)
         
 #if DEBUG
         let isPreview = ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1"
@@ -30,6 +33,10 @@ actor FFCoreDataManager {
         }
 #endif
         
+        if let storeURL {
+            persistentContainer.persistentStoreDescriptions = [NSPersistentStoreDescription(url: storeURL)]
+        }
+
         persistentContainer.loadPersistentStores { description, error in
             if let error = error {
                 fatalError("Failed to load Core Data stack: \(error)")
@@ -65,13 +72,24 @@ actor FFCoreDataManager {
     }
     
     nonisolated func insert(for phAsset: PHAsset) -> FotoAsset {
-        if let existingFotoAsset = findFotoAsset(for: phAsset.localIdentifier) {
+        insert(localIdentifier: phAsset.localIdentifier) { dbAsset in
+            FFCoreDataManager.set(filenFoto: dbAsset, for: phAsset)
+        }
+    }
+
+    nonisolated func insert(
+        localIdentifier: String,
+        afterMiss: () -> Void = {},
+        configure: (FotoAsset) -> Void
+    ) -> FotoAsset {
+        if let existingFotoAsset = findFotoAsset(for: localIdentifier) {
             return existingFotoAsset
         }
         
+        afterMiss()
         return backgroundContext.performAndWait { [self] in
             let newFotoAsset = FotoAsset(context: backgroundContext)
-            FFCoreDataManager.set(filenFoto: newFotoAsset, for: phAsset)
+            configure(newFotoAsset)
             
             backgroundContext.insert(newFotoAsset)
             
@@ -124,6 +142,6 @@ actor FFCoreDataManager {
             return nil
         }
         
-        return .init(object)
+        return .init(object, manager: self)
     }
 }
