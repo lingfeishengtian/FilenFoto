@@ -50,7 +50,7 @@ pub fn client_from_credentials(
     Ok(FilenClient {
         client: Arc::new(client),
         tokio_runtime,
-        downloads_to_cancellation_tokens: Default::default(),
+        downloads: Default::default(),
     })
 }
 
@@ -75,7 +75,7 @@ pub async fn login(
     Ok(FilenClient {
         client: Arc::new(handle?),
         tokio_runtime,
-        downloads_to_cancellation_tokens: Default::default(),
+        downloads: Default::default(),
     })
 }
 
