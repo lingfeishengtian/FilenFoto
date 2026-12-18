@@ -56,6 +56,13 @@ class FFResourceManager {
         self.remote = remote
     }
 
+    func synchronize(_ workingAsset: WorkingSetFotoAsset, from asset: PHAsset) async throws {
+        let id = workingAsset.assetID
+        try await workingAsset.withCoordinatedWrite { folder in
+            try await self.synchronize(id, from: PhotoSource(asset), in: folder)
+        }
+    }
+
     func synchronize(_ id: FFObjectID<FotoAsset>, from source: PhotoSource, in folder: URL) async throws {
         try source.checkRevision()
         let plan = try await fetchAssets(for: id, from: source, writeTo: folder)
