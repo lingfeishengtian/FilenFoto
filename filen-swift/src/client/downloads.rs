@@ -1,36 +1,69 @@
-use dashmap::DashMap;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Default)]
 pub(crate) struct Downloads {
-    tokens: DashMap<String, CancellationToken>,
+    tokens: Mutex<HashMap<String, Vec<Arc<CancellationToken>>>>,
+}
+
+// A dropped UniFFI future can leave its spawned Tokio task running. Cancel it
+// and remove only this registration, even when a retry has reused the UUID.
+struct Registration<'a> {
+    downloads: &'a Downloads,
+    uuid: String,
+    token: Arc<CancellationToken>,
+    finished: bool,
+}
+
+impl Drop for Registration<'_> {
+    fn drop(&mut self) {
+        let mut tokens = self.downloads.tokens.lock().unwrap();
+        if let Some(active) = tokens.get_mut(&self.uuid) {
+            active.retain(|other| !Arc::ptr_eq(other, &self.token));
+            if active.is_empty() {
+                tokens.remove(&self.uuid);
+            }
+        }
+        drop(tokens);
+        if !self.finished {
+            self.token.cancel();
+        }
+    }
 }
 
 impl Downloads {
-    // The outer result reports task execution errors, the inner result the transfer.
     pub(super) async fn track<E, F: Future<Output = Result<Result<(), E>, E>>>(
         &self,
         uuid: String,
         run: impl FnOnce(CancellationToken) -> F,
     ) -> Result<(), E> {
         let token = CancellationToken::new();
-        self.tokens.insert(uuid.clone(), token.clone());
-        let result = run(token).await?;
-        self.tokens.remove(&uuid);
-        result
+        let mut registration = Registration {
+            downloads: self,
+            uuid,
+            token: Arc::new(token.clone()),
+            finished: false,
+        };
+        self.tokens.lock().unwrap().entry(registration.uuid.clone())
+            .or_default().push(registration.token.clone());
+        let result = run(token).await;
+        registration.finished = true;
+        result?
     }
 
     pub(super) fn cancel(&self, uuid: &str) {
-        if let Some((_, token)) = self.tokens.remove(uuid) {
+        let active = self.tokens.lock().unwrap().remove(uuid);
+        for token in active.into_iter().flatten() {
             token.cancel();
         }
     }
 
     pub(super) fn cancel_all(&self) {
-        for entry in self.tokens.iter() {
-            entry.value().cancel();
+        let active = std::mem::take(&mut *self.tokens.lock().unwrap());
+        for token in active.into_values().flatten() {
+            token.cancel();
         }
-        self.tokens.clear();
     }
 }
 
@@ -66,6 +99,18 @@ mod tests {
         );
         assert!(poll(task.as_mut()).is_pending());
         (task, done, token.try_recv().unwrap())
+    }
+
+    #[test]
+    fn dropping_future_cancels_only_its_own_task() {
+        let downloads = Downloads::default();
+        let (first, _, token) = start(&downloads, "photo");
+        let (_second, _, other) = start(&downloads, "photo");
+        drop(first);
+        assert!(token.is_cancelled());
+        assert!(!other.is_cancelled());
+        downloads.cancel("photo");
+        assert!(other.is_cancelled());
     }
 
     #[test]
@@ -114,7 +159,7 @@ mod tests {
         assert_eq!(poll(finished.as_mut()), Poll::Ready(Ok(())));
         downloads.cancel_all();
         assert!(!finished_token.is_cancelled());
-        assert!(downloads.tokens.is_empty());
+        assert!(downloads.tokens.lock().unwrap().is_empty());
         assert!(a.is_cancelled() && b.is_cancelled() && c.is_cancelled());
     }
 
@@ -131,7 +176,7 @@ mod tests {
         assert!(!other.is_cancelled());
         downloads.cancel_all();
         assert!(other.is_cancelled());
-        assert!(downloads.tokens.is_empty());
+        assert!(downloads.tokens.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -139,7 +184,7 @@ mod tests {
         let downloads = Downloads::default();
         let mut task = Box::pin(downloads.track("photo".into(), |_| async { Ok(Err("lookup")) }));
         assert_eq!(poll(task.as_mut()), Poll::Ready(Err("lookup")));
-        assert!(downloads.tokens.is_empty());
+        assert!(downloads.tokens.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -147,7 +192,7 @@ mod tests {
         let downloads = Downloads::default();
         let mut task = Box::pin(downloads.track("photo".into(), |_| async { Err("join") }));
         assert_eq!(poll(task.as_mut()), Poll::Ready(Err("join")));
-        assert!(downloads.tokens.is_empty());
+        assert!(downloads.tokens.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -166,6 +211,6 @@ mod tests {
             assert_eq!(poll(finishing.as_mut()), Poll::Ready(Ok(())));
         });
         assert!(pending.is_cancelled());
-        assert!(downloads.tokens.is_empty());
+        assert!(downloads.tokens.lock().unwrap().is_empty());
     }
 }
