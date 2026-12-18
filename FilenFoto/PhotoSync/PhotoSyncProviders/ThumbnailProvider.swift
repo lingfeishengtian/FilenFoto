@@ -10,6 +10,11 @@ import Foundation
 import UIKit
 import Photos
 
+struct PreparedThumbnail: Sendable {
+    let revision: UUID
+    let url: URL
+}
+
 actor ThumbnailProvider: PhotoActionProviderDelegate {
     let version: Int16 = 2
 
@@ -21,33 +26,37 @@ actor ThumbnailProvider: PhotoActionProviderDelegate {
         self.directory = directory
     }
 
-    static let audioThumbnail = UIImage()  // TODO: Load the default audio image from assets (maybe later generate thumbnail from soundwave???)
+    func prepare(_ operation: ProviderOperation, for workingAsset: WorkingSetFotoAsset,
+                 metadata: PhotoMetadata) async throws -> ProviderOutput {
+        switch operation {
+        case .generate, .migrate(from: 1):
+            break
+        case .migrate:
+            return .unchanged
+        }
 
-    func initiateProtocol(for workingSetAsset: WorkingSetFotoAsset, supportingPHAsset: PHAsset) async throws -> ProviderCompletion? {
-        let (uuid, mediaType, size) = try await withTemporaryManagedObjectContext(workingSetAsset.assetID, manager: manager) { asset in
+        guard metadata.mediaType == .image else { throw FilenFotoError.unsupportedThumbnailMedia }
+        guard metadata.width > 0, metadata.height > 0 else { throw FilenFotoError.invalidImage }
+        let size = compressedPixelSize(pixelHeight: Int64(metadata.height), pixelWidth: Int64(metadata.width))
+        guard size.width > 0, size.height > 0 else { throw FilenFotoError.invalidImage }
+
+        let uuid = try manager.backgroundRead(workingAsset.assetID) { asset in
             guard let uuid = asset.uuid else { throw FilenFotoError.coreDataContext }
-            let size = self.compressedPixelSize(pixelHeight: asset.pixelHeight, pixelWidth: asset.pixelWidth)
-            return (uuid, asset.mediaType, size)
+            return uuid
         }
+        let resource = try await workingAsset.imageResource()
+        guard let image = UIImage(contentsOfFile: resource.path()) else { throw FilenFotoError.invalidImage }
 
-        let image = try await imageResource(for: workingSetAsset, mediaType: mediaType)
-        try image.exportToRawThumbnail(at: destinationUrl(for: uuid), targetSize: size)
-
-        return nil
-    }
-    
-    func incrementlyMigrate(_ workingSetAsset: WorkingSetFotoAsset, supportingPHAsset: PHAsset, from currentVersion: Int16) async throws
-        -> ProviderCompletion?
-    {
-        switch currentVersion {
-        case 1:
-            return try await initiateProtocol(for: workingSetAsset, supportingPHAsset: supportingPHAsset)
-        default:
-            return nil
+        // The revision-specific filename stays invisible to gallery readers until committed.
+        let revision = UUID()
+        let url = destinationUrl(for: uuid, revision: revision)
+        do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try image.exportToRawThumbnail(at: url, targetSize: size)
+            return .thumbnail(PreparedThumbnail(revision: revision, url: url))
+        } catch {
+            try? FileManager.default.removeItem(at: url)
+            throw error
         }
-    }
-
-    func retryFailedActions(for workingSetAsset: WorkingSetFotoAsset, supportingPHAsset: PHAsset) async throws -> ProviderCompletion? {
-        try await initiateProtocol(for: workingSetAsset, supportingPHAsset: supportingPHAsset)
     }
 }

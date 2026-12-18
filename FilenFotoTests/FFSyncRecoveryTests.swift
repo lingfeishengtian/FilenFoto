@@ -80,7 +80,7 @@ struct FFSyncRecoveryTests {
         let metadata = PhotoMetadata(localIdentifier: "photo", created: Date(timeIntervalSince1970: 100),
                                      modified: Date(timeIntervalSince1970: TimeInterval(100 + version)),
                                      mediaType: .image, subtypes: [], width: version * 100, height: version * 50,
-                                     longitude: version == 1 ? 10 : 0, latitude: version == 1 ? 20 : 0, altitude: 0)
+                                     hasLocation: version == 1, longitude: version == 1 ? 10 : 0, latitude: version == 1 ? 20 : 0, altitude: 0)
         let resources = (0..<count).map { index in
             PhotoSource.Resource(type: .photo, name: "image.heic") { url in
                 try Data("v\(version) item \(index)".utf8).write(to: url)

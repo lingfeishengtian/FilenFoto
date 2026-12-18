@@ -6,44 +6,32 @@
 //
 
 import Foundation
-import Photos
 import UIKit
 
 extension ThumbnailProvider {
-    nonisolated func destinationUrl(for uuid: UUID) -> URL {
-        let thumbnailIndex = ThumbnailIndex(uuid)
-        let directory = thumbnailIndex.directory(rootDirectory: self.directory)
+    nonisolated static func filename(for uuid: UUID, revision: UUID?) -> String {
+        if let revision { return "\(uuid.uuidString).\(revision.uuidString)" }
+        return uuid.uuidString
+    }
 
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-
-        return directory.appending(path: uuid.uuidString)
+    nonisolated func destinationUrl(for uuid: UUID, revision: UUID? = nil) -> URL {
+        ThumbnailIndex(uuid).directory(rootDirectory: directory)
+            .appending(path: Self.filename(for: uuid, revision: revision))
     }
 
     nonisolated func thumbnail(for asset: GalleryAssetSnapshot) -> UIImage? {
+        let revision: UUID?
+        switch asset.thumbnailRevision {
+        case .unavailable:
+            return nil
+        case .legacy:
+            revision = nil
+        case .generated(let value):
+            revision = value
+        }
         guard asset.pixelHeight > 0, asset.pixelWidth > 0 else { return nil }
         let size = compressedPixelSize(pixelHeight: asset.pixelHeight, pixelWidth: asset.pixelWidth)
-        return UIImage.fromRawThumbnail(locatedAt: destinationUrl(for: asset.uuid), targetSize: size)
-    }
-
-    func imageResource(for workingSetAsset: WorkingSetFotoAsset, mediaType: PHAssetMediaType) async throws -> UIImage {
-        switch mediaType {
-        case .unknown:
-            fatalError("Not supported for now")
-        case .image:
-            let resource = try await workingSetAsset.resource(for: .photo)
-            let image = UIImage(contentsOfFile: resource.path())
-
-            guard let image else {
-                throw FilenFotoError.invalidImage
-            }
-
-            return image
-        case .video:
-            fatalError("Not supported for now")
-        case .audio:
-            fatalError("Not supported for now")
-        @unknown default:
-            fatalError("TODO: Fix this")
-        }
+        guard size.width > 0, size.height > 0 else { return nil }
+        return UIImage.fromRawThumbnail(locatedAt: destinationUrl(for: asset.uuid, revision: revision), targetSize: size)
     }
 }

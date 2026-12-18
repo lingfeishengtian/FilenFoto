@@ -5,43 +5,40 @@
 //  Created by Hunter Han on 11/16/25.
 //
 
-import Foundation
 import MapKit
-import Photos
+
+struct PlacemarkFields: Sendable {
+    let name: String?
+    let fullAddress: String?
+    let regionRaw: String?
+    let cityName: String?
+    let cityWithContext: String?
+
+    func apply(to placemark: FotoPlacemark) {
+        placemark.name = name
+        placemark.fullAddress = fullAddress
+        placemark.regionRaw = regionRaw
+        placemark.cityName = cityName
+        placemark.cityWithContext = cityWithContext
+    }
+}
 
 actor PlacemarkProvider: PhotoActionProviderDelegate {
     let version: Int16 = 1
-    
-    private let manager: FFCoreDataManager
 
-    init(manager: FFCoreDataManager) {
-        self.manager = manager
-    }
-    
-    func initiateProtocol(for workingSetAsset: WorkingSetFotoAsset, supportingPHAsset: PHAsset) async throws -> ProviderCompletion? {
-        if let location = supportingPHAsset.location, let reverseGeocodingRequest = MKReverseGeocodingRequest(location: location) {
-            let mapItems = try await reverseGeocodingRequest.mapItems
-            if let mapItem = mapItems.first {
-                try await withTemporaryManagedObjectContext(workingSetAsset.assetID, manager: manager) { fotoAsset, objectContext in
-                    if let existingPlacemark = fotoAsset.placemark {
-                        objectContext.delete(existingPlacemark)
-                    }
-                    
-                    let placemark = FotoPlacemark(context: objectContext)
-                    fotoAsset.placemark = placemark
-                    FFCoreDataManager.set(placemark: placemark, for: mapItem)
-                }
-            }
-        }
-        
-        return nil
-    }
-    
-    func incrementlyMigrate(_ workingSetAsset: WorkingSetFotoAsset, supportingPHAsset: PHAsset, from currentVersion: Int16) async throws -> ProviderCompletion? {
-        nil
-    }
-    
-    func retryFailedActions(for workingSetAsset: WorkingSetFotoAsset, supportingPHAsset: PHAsset) async throws -> ProviderCompletion? {
-        try await initiateProtocol(for: workingSetAsset, supportingPHAsset: supportingPHAsset)
+    func prepare(_ operation: ProviderOperation, for workingAsset: WorkingSetFotoAsset,
+                 metadata: PhotoMetadata) async throws -> ProviderOutput {
+        guard operation == .generate else { return .unchanged }
+        guard metadata.hasLocation else { return .placemark(nil) }
+        let location = CLLocation(latitude: metadata.latitude, longitude: metadata.longitude)
+        guard let request = MKReverseGeocodingRequest(location: location),
+              let item = try await request.mapItems.first else { return .placemark(nil) }
+        return .placemark(PlacemarkFields(
+            name: item.name,
+            fullAddress: item.address?.fullAddress,
+            regionRaw: item.addressRepresentations?.region?.identifier,
+            cityName: item.addressRepresentations?.cityName,
+            cityWithContext: item.addressRepresentations?.cityWithContext
+        ))
     }
 }
